@@ -328,6 +328,63 @@ const Criativos = (() => {
     if (typeof input.select === 'function') input.select();
   }
 
+  // ── Filtros compartilhados com a aba Funis ────────────────────────────
+  // A busca e o "Repetido" são os mesmos campos da aba Funis: mudar aqui
+  // muda lá e vice-versa.
+
+  function lerFiltrosFunis() {
+    const raw = document.getElementById('filter-search')?.value || '';
+    const f = (typeof Tabela !== 'undefined' && Tabela.lerFiltros)
+      ? Tabela.lerFiltros()
+      : { search: raw.toLowerCase().trim(),
+          repetido: document.getElementById('filter-repetido')?.value || '' };
+    return { ...f, searchRaw: raw };
+  }
+
+  // Criativo passa se algum funil que contém o anúncio dele passa nos
+  // filtros da aba Funis. Na busca, também vale texto do próprio criativo.
+  function aplicarFiltrosFunis(ads, f) {
+    if (!f.search && !f.repetido) return ads;
+    const funnels   = window._funnelsGlobal || [];
+    const domCounts = Storage.getDomainCounts(funnels);
+    const chaves    = new Set();
+    funnels.forEach(funil => {
+      if (!Tabela.funilPassaFiltros(funil, f, domCounts)) return;
+      [funil.urlAnuncio, funil.urlAnuncioFull,
+       ...LinkAnuncio.anunciosDoFunil(funil).map(a => a && a.url)]
+        .forEach(u => { const k = LinkAnuncio.chave(u); if (k) chaves.add(k); });
+    });
+    return ads.filter(ad => {
+      if (chaves.has(LinkAnuncio.chave(ad.urlAnuncio))) return true;
+      if (f.repetido || !f.search) return false;
+      // Link colado em outra forma (www., https, parâmetros) ou só o ID do anúncio
+      if (ad.urlAnuncio && (LinkAnuncio.iguais(ad.urlAnuncio, f.searchRaw)
+          || ('id:' + f.search) === LinkAnuncio.chave(ad.urlAnuncio))) return true;
+      // Conta inclui o ID ("123456 - Nome"), então buscar pelo ID da conta funciona
+      const hay = [ad.conta, ad.nicho, ad.produto, ad.hook, ad.copy, ad.angulo,
+                   ad.formato, ad.obs, ad.urlAnuncio]
+        .filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(f.search);
+    });
+  }
+
+  let _buscaTimer = null;
+  function setFiltroFunis(fieldId, valor, digitando) {
+    const el = document.getElementById(fieldId);
+    if (el) el.value = valor;
+    clearTimeout(_buscaTimer);
+    const aplicar = () => {
+      _crPage = 1;
+      render();
+      if (typeof Tabela !== 'undefined') Tabela.renderTable();
+      if (digitando) {
+        const inp = document.getElementById('cr-filter-search');
+        if (inp) { inp.focus(); const n = inp.value.length; inp.setSelectionRange(n, n); }
+      }
+    };
+    if (digitando) _buscaTimer = setTimeout(aplicar, 250); else aplicar();
+  }
+
   // ── Render principal ──────────────────────────────────────────────────
 
   function render() {
@@ -335,10 +392,14 @@ const Criativos = (() => {
     if (!container) return;
 
     const semanas     = getWeeks();
-    const semAtual    = container.dataset.semana || semanas[1] || 'Todas as semanas';
+    const fFunis      = lerFiltrosFunis();
+    const filtroAtivo = !!(fFunis.search || fFunis.repetido || GlobalFilters.de || GlobalFilters.ate);
+    // Com filtro ativo, não restringe à última semana por padrão.
+    const semAtual    = container.dataset.semana
+      || (filtroAtivo ? 'Todas as semanas' : semanas[1]) || 'Todas as semanas';
     const anguloAtual = container.dataset.angulo || '';
 
-    const gfPool = GlobalFilters.filter(_ads);
+    const gfPool = aplicarFiltrosFunis(GlobalFilters.filter(_ads), fFunis);
     const ads    = filteredAds(gfPool, semAtual, anguloAtual);
     const dups = getDuplicates(ads);
     _currentDups = dups;
@@ -359,6 +420,14 @@ const Criativos = (() => {
 
       <!-- Filtros -->
       <div class="filters-bar" style="margin-bottom:16px;flex-wrap:wrap;gap:8px;align-items:center">
+        <input type="search" id="cr-filter-search" class="filter-input filter-search"
+          placeholder="Buscar (mesma busca da aba Funis)…" autocomplete="off"
+          value="${esc(fFunis.searchRaw)}" style="min-width:220px">
+        <select id="cr-filter-repetido" class="filter-input">
+          <option value="" ${fFunis.repetido === '' ? 'selected' : ''}>Repetido: todos</option>
+          <option value="sim" ${fFunis.repetido === 'sim' ? 'selected' : ''}>Dom. repetido</option>
+          <option value="nao" ${fFunis.repetido === 'nao' ? 'selected' : ''}>Dom. único</option>
+        </select>
         <select id="cr-filter-semana" class="filter-input" style="min-width:180px">
           ${semanas.map(s =>
             `<option value="${esc(s)}" ${s===semAtual?'selected':''}>${esc(s)}</option>`
@@ -489,6 +558,12 @@ const Criativos = (() => {
     });
     document.getElementById('cr-filter-angulo').addEventListener('change', e => {
       container.dataset.angulo = e.target.value; _crPage = 1; render();
+    });
+    document.getElementById('cr-filter-search').addEventListener('input', e => {
+      setFiltroFunis('filter-search', e.target.value, true);
+    });
+    document.getElementById('cr-filter-repetido').addEventListener('change', e => {
+      setFiltroFunis('filter-repetido', e.target.value, false);
     });
 
     document.getElementById('cr-btn-novo').addEventListener('click', () => openModal(null));
