@@ -261,23 +261,27 @@ const Tabela = (() => {
     return links.some(l => extrairIdsAnuncio(l).some(id => idsTermo.includes(id)));
   }
 
+  // Filtros da aba Funis (busca + repetido), sem os filtros globais.
+  // Exposto para a aba Criativos usar os mesmos critérios.
+  function funilPassaFiltros(row, f, domCounts) {
+    if (f.repetido !== '') {
+      const rep = Storage.isRepeated(row, domCounts);
+      if (f.repetido === 'sim' && !rep) return false;
+      if (f.repetido === 'nao' &&  rep) return false;
+    }
+
+    if (f.search) {
+      const hay = [row.conta, row.nicho, row.produto, row.urlAnuncio,
+                   row.domAnuncio, row.domFinal, row.obs]
+        .filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(f.search) && !matchLinkAnuncio(row, f.search)) return false;
+    }
+
+    return true;
+  }
+
   function applyFilters(funnels, f, domCounts) {
-    return GlobalFilters.filter(funnels).filter(row => {
-      if (f.repetido !== '') {
-        const rep = Storage.isRepeated(row, domCounts);
-        if (f.repetido === 'sim' && !rep) return false;
-        if (f.repetido === 'nao' &&  rep) return false;
-      }
-
-      if (f.search) {
-        const hay = [row.conta, row.nicho, row.produto, row.urlAnuncio,
-                     row.domAnuncio, row.domFinal, row.obs]
-          .filter(Boolean).join(' ').toLowerCase();
-        if (!hay.includes(f.search) && !matchLinkAnuncio(row, f.search)) return false;
-      }
-
-      return true;
-    });
+    return GlobalFilters.filter(funnels).filter(row => funilPassaFiltros(row, f, domCounts));
   }
 
   // ── Render da tabela ──────────────────────────────────────────────────
@@ -793,6 +797,7 @@ const Tabela = (() => {
     document.getElementById('btn-clear-filters').addEventListener('click', () => {
       filterIds.forEach(id => { document.getElementById(id).value = ''; });
       renderTable();
+      if (!document.getElementById('tab-criativos')?.hidden) Criativos.refresh();
     });
 
     // Render inicial
@@ -804,5 +809,6 @@ const Tabela = (() => {
   }
 
   // ── API pública ───────────────────────────────────────────────────────
-  return { init, renderTable, renderDashboard, toggleSort, openEditModalById };
+  return { init, renderTable, renderDashboard, toggleSort, openEditModalById,
+           lerFiltros: readFilters, funilPassaFiltros };
 })();
