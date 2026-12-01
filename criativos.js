@@ -357,6 +357,10 @@ const Criativos = (() => {
     return ads.filter(ad => {
       if (chaves.has(LinkAnuncio.chave(ad.urlAnuncio))) return true;
       if (f.repetido || !f.search) return false;
+      // Link colado em outra forma (www., https, parâmetros) ou só o ID do anúncio
+      if (ad.urlAnuncio && (LinkAnuncio.iguais(ad.urlAnuncio, f.searchRaw)
+          || ('id:' + f.search) === LinkAnuncio.chave(ad.urlAnuncio))) return true;
+      // Conta inclui o ID ("123456 - Nome"), então buscar pelo ID da conta funciona
       const hay = [ad.conta, ad.nicho, ad.produto, ad.hook, ad.copy, ad.angulo,
                    ad.formato, ad.obs, ad.urlAnuncio]
         .filter(Boolean).join(' ').toLowerCase();
