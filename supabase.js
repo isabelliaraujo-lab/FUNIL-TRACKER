@@ -214,7 +214,7 @@ const SupabaseStorage = (() => {
     if (valorAnterior === novoValor) return;
     const historico = data?.historico || [];
     historico.push({
-      data: new Date().toISOString().slice(0, 10),
+      data: LinkAnuncio.hoje(),
       hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
       anterior: valorAnterior,
       novo: novoValor,

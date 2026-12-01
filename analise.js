@@ -49,7 +49,7 @@ const Analise = (() => {
     const cacheEntry   = _dominiosBibliotecaCache[domain];
     const valorAnterior = cacheEntry.adsAtivos;
     cacheEntry.adsAtivos = safeVal;
-    const hoje = new Date().toISOString().slice(0, 10);
+    const hoje = LinkAnuncio.hoje();
     const hist = cacheEntry.historico || [];
     const ultimaEntradaHoje = hist.length && hist[hist.length - 1].data === hoje && hist[hist.length - 1].novo === safeVal;
 

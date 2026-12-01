@@ -422,7 +422,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // ── Formulário manual ─────────────────────────────────────────────────
-  document.getElementById('m-data').value = new Date().toISOString().slice(0, 10);
+  document.getElementById('m-data').value = LinkAnuncio.hoje();
   document.getElementById('m-hora').value = new Date().toTimeString().slice(0, 5);
 
   document.getElementById('manual-form').addEventListener('submit', e => {
@@ -468,7 +468,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btn-reset-manual').addEventListener('click', resetManual);
   function resetManual() {
     document.getElementById('manual-form').reset();
-    document.getElementById('m-data').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('m-data').value = LinkAnuncio.hoje();
     document.getElementById('m-hora').value = new Date().toTimeString().slice(0, 5);
   }
 
@@ -507,7 +507,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function pedirDataImport(parsed) {
     return new Promise(resolve => {
-      const hoje = new Date().toISOString().slice(0, 10);
+      const hoje = LinkAnuncio.hoje();
       const esc  = Storage.escHtml;
       const dataInput  = document.getElementById('import-modal-date');
       const btnConfirm = document.getElementById('btn-confirm-import-text');
@@ -926,10 +926,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       let migrou = false;
       const criativosAtualizados = criativos.map(a => {
         if (!a.urlAnuncio) return a;
-        const funil = funnels.find(f => f.urlAnuncio && f.urlAnuncio === a.urlAnuncio);
-        if (funil && funil.views != null && funil.views !== a.views) {
+        const { funil, indice } = LinkAnuncio.acharFunil(funnels, a.urlAnuncio);
+        const viewsFunil = funil ? LinkAnuncio.anunciosDoFunil(funil)[indice]?.views : null;
+        if (viewsFunil != null && viewsFunil !== a.views) {
           migrou = true;
-          return { ...a, views: funil.views };
+          return { ...a, views: viewsFunil };
         }
         return a;
       });
@@ -949,36 +950,40 @@ function formatarDataBR(data) {
   return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : data;
 }
 
-// Chamado pelo módulo Criativos ao salvar uma edição de views inline,
-// para registrar a entrada no histórico do funil correspondente.
+// Chamado pelo módulo Criativos ao salvar views (edição inline ou modal).
+// Atualiza views + histórico do anúncio correspondente em todos os funis que
+// o contêm (principal ou anuncios[1..2]) e salva via saveFunnels, que grava
+// no Supabase — senão a migração do carregamento reverteria o valor.
 function registrarViewsHistoricoFunil(urlAnuncio, viewsAnterior, viewsNovo) {
-  if (viewsNovo == null || viewsNovo === viewsAnterior) return;
-  if (!window._saveFunnelsGlobal || !window._funnelsGlobal) return;
-  const hoje = new Date().toISOString().slice(0, 10);
+  if (viewsNovo == null || !urlAnuncio) return false;
+  const lista = window._funnelsGlobal || Storage.load();
   let alterou = false;
 
-  const updated = (window._funnelsGlobal).map(f => {
-    if (f.urlAnuncio !== urlAnuncio) return f;
-    const historico = Array.isArray(f.viewsHistorico) ? [...f.viewsHistorico] : [];
-    if (historico.length === 0 && viewsAnterior != null) {
-      historico.push({ data: f.data || hoje, views: viewsAnterior });
-    }
-    historico.push({ data: hoje, views: viewsNovo });
+  const updated = lista.map(f => {
+    const i = LinkAnuncio.indiceNoFunil(f, urlAnuncio);
+    if (i < 0) return f;
+    const novo = LinkAnuncio.aplicarViews(f, i, viewsNovo, viewsAnterior);
+    if (!novo) return f;
     alterou = true;
-    return { ...f, viewsHistorico: historico };
+    return novo;
   });
 
-  if (alterou) window._saveFunnelsGlobal(updated);
+  if (alterou) {
+    if (window._saveFunnelsGlobal) window._saveFunnelsGlobal(updated);
+    else Storage.save(updated);
+  }
+  return alterou;
 }
 window.registrarViewsHistoricoFunil = registrarViewsHistoricoFunil;
 
-function abrirHistoricoViews(id) {
+function abrirHistoricoViews(id, indice = 0) {
   const funil = funnels.find(f => f.id === id);
   if (!funil) return;
 
-  document.getElementById('views-historico-conta').textContent = funil.conta || '—';
+  document.getElementById('views-historico-conta').textContent =
+    (funil.conta || '—') + (indice > 0 ? ` · anúncio ${indice + 1}` : '');
 
-  const historico = funil.viewsHistorico || [];
+  const historico = LinkAnuncio.historicoDoAnuncio(funil, indice);
 
   if (!historico.length) {
     document.getElementById('views-historico-lista').innerHTML =

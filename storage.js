@@ -176,7 +176,7 @@ const Storage = (() => {
     const url  = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href     = url;
-    link.download = `funil-tracker-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `funil-tracker-${LinkAnuncio.hoje()}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -343,3 +343,183 @@ const Storage = (() => {
     normalizeProduto,
   };
 })();
+
+/* ============================================================
+   LinkAnuncio — identidade de um anúncio a partir do link.
+   Funis e Criativos se ligam pelo link do anúncio; comparar com ===
+   quebra a ligação quando o link difere em www., protocolo, barra
+   final, maiúsculas ou parâmetros extras. Use sempre este módulo.
+   ============================================================ */
+
+const LinkAnuncio = (() => {
+
+  const _cache = new Map();
+  const PARAMS_ID = ['ad_archive_id', 'ad_id', 'adid', 'story_fbid', 'fbid', 'v', 'id'];
+  const RE_CAMINHO = /\/(?:ads\/(?:library\/)?|videos\/|reel\/|posts\/)(\d{5,})/i;
+
+  function _calcular(url) {
+    let s = String(url).trim();
+    if (!s) return '';
+
+    // 1. ID numérico em parâmetros da query, em ordem de prioridade
+    const q = s.indexOf('?');
+    if (q >= 0) {
+      const query = s.slice(q + 1).replace(/#.*$/, '');
+      const params = new Map();
+      query.split('&').forEach(p => {
+        const [k, v] = p.split('=');
+        if (!k) return;
+        let val = v || '';
+        try { val = decodeURIComponent(val); } catch {}
+        const key = k.toLowerCase();
+        if (!params.has(key)) params.set(key, val.trim());
+      });
+      for (const p of PARAMS_ID) {
+        const val = params.get(p);
+        if (val && /^\d{5,}$/.test(val)) return 'id:' + val;
+      }
+    }
+
+    // 2. ID numérico no caminho
+    const semQuery = s.replace(/[?#].*$/, '');
+    const m = semQuery.match(RE_CAMINHO);
+    if (m) return 'id:' + m[1];
+
+    // 3. Link normalizado
+    return s.toLowerCase()
+      .replace(/#.*$/, '')
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+      .replace(/^(?:www\.|m\.|web\.)/, '')
+      .replace(/\/+$/, '');
+  }
+
+  function chave(url) {
+    if (url == null) return '';
+    const s = String(url);
+    if (_cache.has(s)) return _cache.get(s);
+    const k = _calcular(s);
+    if (_cache.size > 5000) _cache.clear();
+    _cache.set(s, k);
+    return k;
+  }
+
+  function iguais(a, b) {
+    const ka = chave(a);
+    return !!ka && ka === chave(b);
+  }
+
+  // f.anuncios, ou um fallback para funis antigos (sem `anuncios`).
+  function anunciosDoFunil(f) {
+    if (!f) return [];
+    if (Array.isArray(f.anuncios) && f.anuncios.length > 0) return f.anuncios;
+    if (!f.urlAnuncio && !f.urlAnuncioFull) return [];
+    return [{
+      url: f.urlAnuncio || f.urlAnuncioFull,
+      views: f.views ?? null,
+      famoso: f.famoso ?? null,
+      viewsHistorico: Array.isArray(f.viewsHistorico) ? f.viewsHistorico : [],
+    }];
+  }
+
+  // 0 = anúncio principal; 1..n = índice em f.anuncios; -1 = não pertence.
+  function indiceNoFunil(f, url) {
+    if (!f || !chave(url)) return -1;
+    if (iguais(f.urlAnuncio, url) || iguais(f.urlAnuncioFull, url)) return 0;
+    if (Array.isArray(f.anuncios)) {
+      const i = f.anuncios.findIndex(a => a && iguais(a.url, url));
+      if (i >= 0) return i;
+    }
+    return -1;
+  }
+
+  // Funil a que o link pertence, preferindo o anúncio principal e o
+  // funil mais recente. → { funil, indice } (funil null se não achar).
+  function acharFunil(funnels, url) {
+    let melhor = null, melhorIdx = -1;
+    if (chave(url)) {
+      (funnels || []).forEach(f => {
+        const i = indiceNoFunil(f, url);
+        if (i < 0) return;
+        if (!melhor) { melhor = f; melhorIdx = i; return; }
+        const principal = i === 0, melhorPrincipal = melhorIdx === 0;
+        if (principal !== melhorPrincipal) {
+          if (principal) { melhor = f; melhorIdx = i; }
+          return;
+        }
+        const d  = `${f.data || ''} ${f.hora || ''}`;
+        const dm = `${melhor.data || ''} ${melhor.hora || ''}`;
+        if (d > dm) { melhor = f; melhorIdx = i; }
+      });
+    }
+    return { funil: melhor, indice: melhorIdx };
+  }
+
+  // Une listas de histórico sem duplicatas (data|views), ordenado por data.
+  function mesclarHistorico(...listas) {
+    const vistos = new Set();
+    const out = [];
+    listas.forEach(l => {
+      (Array.isArray(l) ? l : []).forEach(e => {
+        if (!e || !e.data || e.views == null) return;
+        const k = `${e.data}|${e.views}`;
+        if (vistos.has(k)) return;
+        vistos.add(k);
+        out.push({ data: e.data, views: e.views });
+      });
+    });
+    return out.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+  }
+
+  // Histórico do anúncio i. Para o principal, junta f.viewsHistorico
+  // (onde a aba Criativos registrava) com anuncios[0].viewsHistorico.
+  function historicoDoAnuncio(f, i = 0) {
+    if (!f) return [];
+    const anuncios = Array.isArray(f.anuncios) ? f.anuncios : [];
+    if (i === 0) return mesclarHistorico(f.viewsHistorico, anuncios[0]?.viewsHistorico);
+    return mesclarHistorico(anuncios[i]?.viewsHistorico);
+  }
+
+  // Data de hoje no fuso local (YYYY-MM-DD). toISOString usa UTC e no
+  // Brasil vira o dia seguinte depois das 21h.
+  function hoje() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  // Retorna uma cópia do funil com as views do anúncio i atualizadas
+  // (views + histórico, em anuncios[i] e, se i=0, em f.views/f.viewsHistorico).
+  // Retorna null se nada mudou.
+  function aplicarViews(f, i, viewsNovo, viewsAnterior) {
+    if (!f || i < 0 || viewsNovo == null) return null;
+    const anuncios = anunciosDoFunil(f).map(a => ({ ...a }));
+    if (!anuncios[i]) return null;
+    const atual = anuncios[i].views ?? null;
+    if (atual === viewsNovo) return null;
+    // O valor que o funil tinha é a referência; viewsAnterior só cobre a falta dele.
+    const anterior = atual != null ? atual : (viewsAnterior ?? null);
+
+    let historico = historicoDoAnuncio(f, i);
+    const dia = hoje();
+    if (historico.length === 0 && anterior != null && anterior !== viewsNovo) {
+      historico.push({ data: f.data || dia, views: anterior });
+    }
+    const ultimo = historico[historico.length - 1];
+    if (!ultimo || ultimo.views !== viewsNovo) historico.push({ data: dia, views: viewsNovo });
+    historico = mesclarHistorico(historico);
+
+    anuncios[i].views = viewsNovo;
+    anuncios[i].viewsHistorico = historico;
+    const novo = { ...f, anuncios };
+    if (i === 0) {
+      novo.views = viewsNovo;
+      novo.viewsHistorico = historico;
+    }
+    return novo;
+  }
+
+  return { chave, iguais, anunciosDoFunil, indiceNoFunil, acharFunil,
+           mesclarHistorico, historicoDoAnuncio, hoje, aplicarViews };
+})();
+
+window.LinkAnuncio = LinkAnuncio;

@@ -397,14 +397,17 @@ const Tabela = (() => {
   // ── Sync views → criativos ────────────────────────────────────────────
   function syncViewsParaCriativos(funil) {
     const CRIATIVOS_KEY = 'funil-tracker-criativos-v1';
-    if (!funil.urlAnuncio) return;
+    const anuncios = LinkAnuncio.anunciosDoFunil(funil).filter(a => a && a.url && a.views != null);
+    if (!anuncios.length) return;
     try {
       const ads = JSON.parse(localStorage.getItem(CRIATIVOS_KEY) || '[]');
       let alterou = false;
       const updated = ads.map(a => {
-        if (a.urlAnuncio && a.urlAnuncio === funil.urlAnuncio && a.views !== funil.views) {
+        if (!a.urlAnuncio) return a;
+        const an = anuncios.find(x => LinkAnuncio.iguais(x.url, a.urlAnuncio));
+        if (an && a.views !== an.views) {
           alterou = true;
-          return { ...a, views: funil.views };
+          return { ...a, views: an.views };
         }
         return a;
       });
@@ -436,9 +439,7 @@ const Tabela = (() => {
     set('e-nicho',        f.nicho        || '');
     set('e-produto',      f.produto      || '');
     // Reconstrói anuncios para compatibilidade com dados antigos
-    const anunciosEdit = (f.anuncios && f.anuncios.length > 0)
-      ? f.anuncios
-      : (f.urlAnuncio ? [{ url: f.urlAnuncio, views: f.views, famoso: f.famoso }] : []);
+    const anunciosEdit = LinkAnuncio.anunciosDoFunil(f);
 
     [1, 2, 3].forEach(i => {
       const a = anunciosEdit[i - 1] || { url: '', views: null, famoso: null };
@@ -715,23 +716,25 @@ const Tabela = (() => {
         famoso: document.getElementById(`e-famoso-${i}`)?.value || null,
       }));
 
-      // Registrar histórico de views por anúncio
-      const hoje = new Date().toISOString().slice(0, 10);
-      const anunciosAnteriores = Array.isArray(f.anuncios) && f.anuncios.length > 0
-        ? f.anuncios
-        : (f.urlAnuncio ? [{ url: f.urlAnuncio, views: f.views, famoso: f.famoso }] : []);
+      // Registrar histórico de views por anúncio. O histórico anterior é o
+      // do mesmo anúncio (casado pelo link), incluindo f.viewsHistorico, que
+      // é onde a aba Criativos registra para o anúncio principal.
+      const hoje = LinkAnuncio.hoje();
+      const anunciosAnteriores = LinkAnuncio.anunciosDoFunil(f);
 
-      const anuncios = anunciosRaw.filter(a => a.url).map((a, i) => {
-        const anterior = anunciosAnteriores[i] || {};
+      const anuncios = anunciosRaw.filter(a => a.url).map(a => {
+        const j = anunciosAnteriores.findIndex(x => x && LinkAnuncio.iguais(x.url, a.url));
+        const anterior = j >= 0 ? anunciosAnteriores[j] : {};
         const viewsNovo = a.views;
         const viewsAnterior = anterior.views != null ? anterior.views : null;
-        let historico = Array.isArray(anterior.viewsHistorico) ? [...anterior.viewsHistorico] : [];
+        let historico = j >= 0 ? LinkAnuncio.historicoDoAnuncio(f, j) : [];
 
         if (viewsNovo != null && viewsNovo !== viewsAnterior) {
           if (historico.length === 0 && viewsAnterior != null) {
             historico.push({ data: f.data || hoje, views: viewsAnterior });
           }
           historico.push({ data: hoje, views: viewsNovo });
+          historico = LinkAnuncio.mesclarHistorico(historico);
         }
 
         return { ...a, viewsHistorico: historico };
