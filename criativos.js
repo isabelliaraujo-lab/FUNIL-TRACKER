@@ -26,18 +26,19 @@ const Criativos = (() => {
     localStorage.setItem(KEY, JSON.stringify(ads));
   }
 
-  function syncViewsParaFunis(ad) {
-    if (!ad.urlAnuncio) return;
-    const funnels = Storage.load();
-    let alterou = false;
-    const updated = funnels.map(f => {
-      if (f.urlAnuncio && f.urlAnuncio === ad.urlAnuncio && f.views !== ad.views) {
-        alterou = true;
-        return { ...f, views: ad.views };
-      }
-      return f;
-    });
-    if (alterou) Storage.save(updated);
+  // Propaga as views do criativo para o(s) funil(is) com o mesmo anúncio,
+  // registrando histórico e salvando no Supabase (via main.js).
+  function syncViewsParaFunis(ad, viewsAnterior) {
+    if (!ad.urlAnuncio || ad.views == null) return;
+    if (window.registrarViewsHistoricoFunil) {
+      window.registrarViewsHistoricoFunil(ad.urlAnuncio, viewsAnterior, ad.views);
+    }
+  }
+
+  // Funil ligado ao criativo (casado pelo link, inclusive anuncios[1..2]).
+  function funilDoAd(ad) {
+    if (!ad || !ad.urlAnuncio) return { funil: null, indice: -1 };
+    return LinkAnuncio.acharFunil(window._funnelsGlobal || [], ad.urlAnuncio);
   }
 
   // ── Colunas visíveis ──────────────────────────────────────────────────
@@ -266,10 +267,7 @@ const Criativos = (() => {
       ad[field] = val;
       saveAds(_ads);
       if (field === 'views') {
-        if (window.registrarViewsHistoricoFunil && ad.urlAnuncio) {
-          window.registrarViewsHistoricoFunil(ad.urlAnuncio, viewsAnterior, val);
-        }
-        syncViewsParaFunis(ad);
+        syncViewsParaFunis(ad, viewsAnterior);
         if (!document.getElementById('tab-escalada')?.hidden) Escalada.refresh();
       }
       rerenderRow(id);
@@ -634,9 +632,9 @@ const Criativos = (() => {
             : '<span style="color:var(--text-muted)">—</span>'}
         </td>` : ''}
         ${show('views') ? (() => {
-          const funilId = (window._funnelsGlobal || []).find(f => f.urlAnuncio && f.urlAnuncio === ad.urlAnuncio)?.id;
-          const histBtn = funilId
-            ? `<span onclick="event.stopPropagation();abrirHistoricoViews('${funilId}')" title="Ver histórico" style="cursor:pointer;font-size:11px;opacity:0.6;margin-left:4px">📋</span>`
+          const { funil: fv, indice: iv } = funilDoAd(ad);
+          const histBtn = fv
+            ? `<span onclick="event.stopPropagation();abrirHistoricoViews('${esc(fv.id)}', ${iv})" title="Ver histórico" style="cursor:pointer;font-size:11px;opacity:0.6;margin-left:4px">📋</span>`
             : '';
           return `<td data-field="views" style="text-align:right;font-weight:500">${formatViews(ad.views)}${histBtn}</td>`;
         })() : ''}
@@ -653,8 +651,8 @@ const Criativos = (() => {
           </button>
         </td>` : ''}
         ${show('tagLateral') ? (() => {
-          const funilId = (window._funnelsGlobal || []).find(f => f.urlAnuncio && f.urlAnuncio === ad.urlAnuncio)?.id;
-          const funil = funilId ? (window._funnelsGlobal || []).find(f => f.id === funilId) : null;
+          const funil = funilDoAd(ad).funil;
+          const funilId = funil?.id;
           const tag = funil?.tagLateral || '';
           return `<td>${tag
             ? `<span class="tag-lateral" onclick="editarTagLateral('${funilId}')" title="Clique para editar">${esc(tag)}</span>`
@@ -670,7 +668,7 @@ const Criativos = (() => {
         </td>` : ''}
         <td>
           <div class="cr-actions" style="display:flex;gap:2px;justify-content:flex-end">
-            ${(() => { const funilId = (window._funnelsGlobal || []).find(f => f.urlAnuncio && f.urlAnuncio === ad.urlAnuncio)?.id; return funilId ? `<button class="btn btn-sm btn-secondary" onclick="abrirDetalhe('${funilId}')" title="Ver funil">🔗 funil</button>` : ''; })()}
+            ${(() => { const funilId = funilDoAd(ad).funil?.id; return funilId ? `<button class="btn btn-sm btn-secondary" onclick="abrirDetalhe('${funilId}')" title="Ver funil">🔗 funil</button>` : ''; })()}
             <button data-action="edit" data-id="${esc(ad.id)}" title="Editar"
               style="border:none;background:none;color:var(--text-muted);padding:3px 5px;
                 font-size:13px;cursor:pointer;line-height:1;border-radius:4px">✏</button>
@@ -690,7 +688,7 @@ const Criativos = (() => {
     if (!ad.urlAnuncio) return null;
     let best = null;
     (window._funnelsGlobal || []).forEach(f => {
-      if (f.urlAnuncio !== ad.urlAnuncio || !f.imgCriativo) return;
+      if (!f.imgCriativo || LinkAnuncio.indiceNoFunil(f, ad.urlAnuncio) !== 0) return;
       if (!best || (f.data || '') > (best.data || '')) best = f;
     });
     return best ? best.imgCriativo : null;
@@ -716,8 +714,8 @@ const Criativos = (() => {
     const isLateral    = dups.some(g => g.length > 1 && g.some(a => a.id === ad.id));
     const needsHook    = ad._importado && !ad.hook;
     const cleanedConta = cleanConta(ad.conta);
-    const funilId      = (window._funnelsGlobal || []).find(f => f.urlAnuncio && f.urlAnuncio === ad.urlAnuncio)?.id;
-    const funil        = funilId ? (window._funnelsGlobal || []).find(f => f.id === funilId) : null;
+    const { funil, indice: funilIdx } = funilDoAd(ad);
+    const funilId      = funil?.id;
     const img          = getImgCriativo(ad);
     const muted        = '<span style="color:var(--text-muted)">—</span>';
     const pill = v => `<span style="background:var(--bg-card, var(--surface));border:0.5px solid var(--border);
@@ -737,7 +735,7 @@ const Criativos = (() => {
     const cls  = 'cr-card' + (needsHook ? ' cr-needs-hook' : '') + (ad.destaque ? ' cr-destaque' : '');
 
     const histBtn = funilId
-      ? `<span onclick="event.stopPropagation();abrirHistoricoViews('${funilId}')" title="Ver histórico" style="cursor:pointer;font-size:11px;opacity:0.6;margin-left:4px">📋</span>`
+      ? `<span onclick="event.stopPropagation();abrirHistoricoViews('${funilId}', ${funilIdx})" title="Ver histórico" style="cursor:pointer;font-size:11px;opacity:0.6;margin-left:4px">📋</span>`
       : '';
     const tag = funil?.tagLateral || '';
 
@@ -803,7 +801,7 @@ const Criativos = (() => {
   function openModal(id) {
     const ad     = id ? _ads.find(a => a.id === id) : null;
     const isEdit = !!ad;
-    const today  = new Date().toISOString().slice(0,10);
+    const today  = LinkAnuncio.hoje();
 
     const html = `
       <div class="modal-overlay" id="cr-modal" role="dialog" aria-modal="true"
@@ -957,7 +955,7 @@ const Criativos = (() => {
       }
 
       saveAds(_ads);
-      syncViewsParaFunis(record);
+      syncViewsParaFunis(record, isEdit ? ad.views : null);
       if (!document.getElementById('tab-escalada')?.hidden) Escalada.refresh();
       close();
       render();
@@ -993,7 +991,7 @@ const Criativos = (() => {
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a');
     a.href = url;
-    a.download = `criativos-${new Date().toISOString().slice(0,10)}.csv`;
+    a.download = `criativos-${LinkAnuncio.hoje()}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1069,10 +1067,11 @@ const Criativos = (() => {
     _ads = loadAds();
     let imported = 0;
     if (funis && funis.length) {
-      const existingUrls = new Set(_ads.map(a => a.urlAnuncio).filter(Boolean));
+      const existingUrls = new Set(_ads.map(a => LinkAnuncio.chave(a.urlAnuncio)).filter(Boolean));
       funis.forEach(funil => {
-        if (!funil.urlAnuncio || existingUrls.has(funil.urlAnuncio)) return;
-        existingUrls.add(funil.urlAnuncio);
+        const k = LinkAnuncio.chave(funil.urlAnuncio);
+        if (!k || existingUrls.has(k)) return;
+        existingUrls.add(k);
         _ads.push({
           id:              Storage.genId(),
           data:            funil.data    || null,

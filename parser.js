@@ -161,7 +161,7 @@ const Parser = (() => {
       else                   urlNativaB        = nativa;
     }
 
-    let adId = null, data = new Date().toISOString().slice(0, 10);
+    let adId = null, data = LinkAnuncio.hoje();
     let conta = null, nicho = null, produto = null;
     let urlAnuncio = null, urlAnuncioFull = null;
     let views = null, famoso = null;
