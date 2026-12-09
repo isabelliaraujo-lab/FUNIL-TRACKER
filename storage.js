@@ -31,15 +31,11 @@ const Storage = (() => {
   // ── Métricas de domínio ───────────────────────────────────────────────
 
   // Retorna { 'DOMINIO.COM': n } — quantos funis cada dom. final aparece.
-  // Funis com split contam separadamente para cada domínio.
+  // Funis com split contam separadamente para cada domínio. Checkout nunca conta.
   function getDomainCounts(funnels) {
     const counts = {};
     for (const f of funnels) {
-      if (!f.domFinal) continue;
-      const domains = f.split
-        ? f.domFinal.split('\n').map(d => d.trim()).filter(Boolean)
-        : [f.domFinal.trim()];
-      for (const d of domains) {
+      for (const d of Checkout.dominiosFinais(f)) {
         counts[d] = (counts[d] || 0) + 1;
       }
     }
@@ -48,11 +44,7 @@ const Storage = (() => {
 
   // Verifica se algum domínio final do funil está repetido (count > 1)
   function isRepeated(funnel, domCounts) {
-    if (!funnel.domFinal) return false;
-    const domains = funnel.split
-      ? funnel.domFinal.split('\n').map(d => d.trim()).filter(Boolean)
-      : [funnel.domFinal.trim()];
-    return domains.some(d => (domCounts[d] || 0) > 1);
+    return Checkout.dominiosFinais(funnel).some(d => (domCounts[d] || 0) > 1);
   }
 
   // ── Formatação de valores ────────────────────────────────────────────
@@ -128,6 +120,7 @@ const Storage = (() => {
     'URL anúncio completa',
     'Domínio final',
     'URL final completa',
+    'Checkout',
     'Split',
     'Obs',
     'Moeda',
@@ -160,6 +153,7 @@ const Storage = (() => {
       f.urlAnuncioFull ?? f.urlAnuncio,
       f.domFinal,
       f.domFinalFull,
+      f.checkout ?? '',
       f.split ? 'sim' : 'não',
       f.obs ?? '',
       f.moeda ?? 'BRL',
@@ -207,6 +201,25 @@ const Storage = (() => {
     return cells;
   }
 
+  // Quebra o texto em registros, sem quebrar nas quebras de linha que estão
+  // dentro de aspas (células com uma URL por linha: split, checkout).
+  function splitCSVRecords(text) {
+    const records = [];
+    let cur = '', inQ = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '"') inQ = !inQ;   // "" escapado alterna duas vezes: sem efeito
+      if (!inQ && (ch === '\n' || ch === '\r')) {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        records.push(cur); cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    records.push(cur);
+    return records;
+  }
+
   // Normaliza header para busca robusta: remove acentos e converte para minúsculas
   function normalizeHeader(h) {
     return h.toLowerCase()
@@ -216,7 +229,7 @@ const Storage = (() => {
   }
 
   function importCSV(text) {
-    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+    const lines = splitCSVRecords(text.replace(/^\uFEFF/, '')).filter(l => l.trim());
     if (lines.length < 2) return { funnels: [], errors: 0 };
 
     const rawHeaders  = parseCSVLine(lines[0]);
@@ -238,6 +251,7 @@ const Storage = (() => {
     const iUrlAnFull = col(h => h.includes('url an') &&  h.includes('complet'));
     const iDomFin    = col(h => h.includes('dominio') && h.includes('fin'));
     const iUrlFin    = col(h => h.includes('url fin'));
+    const iCheckout  = col(h => h === 'checkout');
     const iSplit     = col(h => h === 'split');
     const iObs       = col(h => h === 'obs');
     const iMoeda     = col(h => h === 'moeda');
@@ -283,6 +297,7 @@ const Storage = (() => {
           domAnuncioFull: domAnuncio ? 'https://' + domAnuncio.toLowerCase() : '',
           domFinal:      get(row, iDomFin),
           domFinalFull:  get(row, iUrlFin),
+          checkout:      get(row, iCheckout),
           split:         splitVal,
           obs:           get(row, iObs),
           moeda:         get(row, iMoeda) || 'BRL',

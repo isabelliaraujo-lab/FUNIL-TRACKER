@@ -53,6 +53,13 @@ function abrirDetalhe(id) {
     : '';
   const janelasHtml = janelasCurtasHtml(f);
 
+  const checkoutUrls = linhasArray(f.checkout);
+  const checkoutHtml = checkoutUrls.length ? `
+    <div style="margin-bottom:14px">
+      <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">Checkout</div>
+      ${checkoutUrls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener" style="display:block;font-family:monospace;font-size:11px;color:var(--accent2);word-break:break-all">${esc(u)}</a>`).join('')}
+    </div>` : '';
+
   const vslCdns = f.urlVsl ? f.urlVsl.split('\n').map(s => s.trim()).filter(Boolean) : [];
   const vslCdnPrincipal = vslCdns[0] || '';
   const vslHtml = vslCdns.length ? `
@@ -121,6 +128,8 @@ function abrirDetalhe(id) {
 
     ${janelasHtml ? `<div style="margin:-8px 0 20px">${janelasHtml}</div>` : ''}
 
+    ${checkoutHtml}
+
     ${f.urlAnuncio ? `
     <div style="margin-bottom:14px">
       <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">Link do anúncio</div>
@@ -145,6 +154,15 @@ function abrirDetalhe(id) {
   };
   document.getElementById('mfd2-btn-fechar').onclick = () => { modal.hidden = true; };
   modal.addEventListener('click', e => { if (e.target === modal) modal.hidden = true; }, { once: true });
+}
+
+// Texto com uma URL por linha → array sem linhas vazias
+function linhasArray(s) {
+  return String(s ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+}
+// Normaliza o texto de um textarea de URLs (uma por linha) → string
+function linhasUrl(s) {
+  return linhasArray(s).join('\n');
 }
 
 // Linhas pequenas com as janelas 7d / 14d (só as preenchidas):
@@ -339,6 +357,29 @@ document.addEventListener('DOMContentLoaded', async () => {
   window._saveFunnelsGlobal = saveFunnels;
   prevFunnels = [...funnels];
 
+  // Correção dos funis salvos com checkout misturado na URL final.
+  // Rodar no console: migrarCheckout() → prévia; migrarCheckout({ aplicar: true }) → grava.
+  // Grava pelo saveFunnels (upsert por id no Supabase): mesmos ids, sem duplicar.
+  // migrarCheckout({ baixar: true }) também baixa a prévia como previa-checkout.json.
+  window.migrarCheckout = ({ aplicar = false, baixar = false } = {}) => {
+    const r = Checkout.migrarFunis(funnels, { aplicar });
+    if (baixar) {
+      const json = JSON.stringify({ totalFunis: funnels.length, mudancas: r.mudancas, semFinalNaoAlterados: r.semFinal }, null, 2);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      a.download = 'previa-checkout.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+    console.log(`[checkout] ${r.mudancas.length} funil(s) a corrigir · ${r.semFinal.length} ficariam sem URL final (não alterados)`);
+    if (aplicar && r.mudancas.length) {
+      saveFunnels(r.funnels);
+      Tabela.renderTable();
+      showToast(`${r.mudancas.length} funil(s) corrigido(s): checkout separado da URL final.`, 4000);
+    }
+    return { mudancas: r.mudancas, semFinal: r.semFinal };
+  };
+
   try {
     monitoradas = await SupabaseStorage.loadMonitoradas();
   } catch { monitoradas = []; }
@@ -409,6 +450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!_parsed) return;
     _parsed.data  = document.getElementById('preview-data').value  || _parsed.data;
     _parsed.moeda = document.getElementById('preview-moeda').value || 'BRL';
+    _parsed.checkout = linhasUrl(document.getElementById('preview-checkout')?.value);
     _parsed.hora  = new Date().toTimeString().slice(0, 5);
     _parsed.id    = Storage.genId();
     delete _parsed.urlPoster;
@@ -454,7 +496,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       urlVsl: v('m-urlVsl') || null,
       views: viewsRaw ? Parser.parseViews(viewsRaw) : null,
       famoso: v('m-famoso') || null, domAnuncio, domAnuncioFull,
-      domFinal, domFinalFull, split: splitVal, obs: v('m-obs'),
+      domFinal, domFinalFull, checkout: linhasUrl(v('m-checkout')), split: splitVal, obs: v('m-obs'),
       gasto: null, conversao: null, moeda: 'BRL',
       gasto7d: null, conversao7d: null, gasto14d: null, conversao14d: null,
     };

@@ -230,6 +230,15 @@
                         placeholder="https://site.com/pagina/…"></textarea>
             </div>
 
+            <div class="form-group form-group--wide">
+              <label class="field-label" for="m-checkout">
+                Checkout
+                <span class="field-hint">(uma URL por linha)</span>
+              </label>
+              <textarea id="m-checkout" name="checkout" rows="2"
+                        placeholder="https://pay.exemplo.com/…"></textarea>
+            </div>
+
             <div class="form-group">
               <label class="field-label" for="m-split">Split test</label>
               <select id="m-split" name="split">
@@ -578,6 +587,15 @@
           </div>
 
           <div class="form-group form-group--wide">
+            <label class="field-label" for="e-checkout">
+              Checkout
+              <span class="field-hint">(uma URL por linha)</span>
+            </label>
+            <textarea id="e-checkout" rows="2"
+                      placeholder="https://pay.exemplo.com/…"></textarea>
+          </div>
+
+          <div class="form-group form-group--wide">
             <label class="field-label" for="e-urlVsl">URL da VSL</label>
             <input type="url" id="e-urlVsl"
                    placeholder="https://cdn.converteai.net/…/main.m3u8" />
@@ -709,6 +727,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
   <script src="pagination.js"></script>
+  <script src="checkout.js"></script>
   <script src="storage.js"></script>
   <script src="supabase.js"></script>
 
