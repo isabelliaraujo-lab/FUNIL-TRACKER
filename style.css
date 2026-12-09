@@ -1498,6 +1498,17 @@ tbody tr.row-repeated:hover td {
   color:        #00d4ff;
 }
 
+/* ── Análise: campos da Biblioteca (domínios e contas) ────── */
+.bib-linha  { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 10px; }
+.bib-campo  { display: inline-flex; align-items: center; gap: 4px; }
+.bib-rotulo { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+input.bib-ads, input.bib-data, select.bib-midia {
+  width: auto; padding: 2px 5px; font-size: 11px; border: 1px solid var(--border);
+  border-radius: 4px; background: var(--bg); color: var(--text); line-height: 1.3;
+}
+input.bib-ads  { width: 56px; }
+input.bib-data { width: 120px; color-scheme: dark; }
+
 /* ── Análise: bloco Ofertas ───────────────────────────────── */
 .oferta-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .oferta-toolbar > input, .oferta-toolbar > select { width: auto; flex: 0 1 auto; }

@@ -956,7 +956,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // ── Inicializar módulos ───────────────────────────────────────────────
   Escalada.init(getFunnels, getMonitoradas, toggleMonitorar);
   Tabela.init(getFunnels, saveFunnels, showToast, getMonitoradas, toggleMonitorar);
-  Analise.init(getFunnels);
+  Analise.init(getFunnels, showToast);
   Criativos.init(showToast, getFunnels);
   reenviarImagensPendentes();
 
@@ -1081,60 +1081,61 @@ function fecharHistoricoViews() {
 window.abrirHistoricoViews = abrirHistoricoViews;
 window.fecharHistoricoViews = fecharHistoricoViews;
 
-async function abrirHistoricoDominio(dominio) {
-  document.getElementById('dominio-historico-nome').textContent = dominio;
-  document.getElementById('dominio-historico-lista').innerHTML =
-    '<div style="color:#555;font-size:13px">Carregando...</div>';
+// Histórico da Biblioteca de Anúncios — serve a domínio e a conta.
+// Colunas: data · ads (anterior → novo) · mais antigo · mídia.
+async function abrirHistoricoBiblioteca(tipo, chave, titulo) {
+  const esc = Storage.escHtml;
+  const lista = document.getElementById('dominio-historico-lista');
+  document.getElementById('dominio-historico-titulo').textContent =
+    tipo === 'conta' ? 'Histórico da conta na Biblioteca' : 'Histórico do domínio na Biblioteca';
+  document.getElementById('dominio-historico-nome').textContent = titulo || chave;
+  lista.innerHTML = '<div style="color:#555;font-size:13px">Carregando...</div>';
   document.getElementById('modal-dominio-historico').hidden = false;
 
-  const { historico } = await SupabaseStorage.getHistoricoDominio(dominio);
+  const { historico } = tipo === 'conta'
+    ? await SupabaseStorage.getHistoricoConta(chave)
+    : await SupabaseStorage.getHistoricoDominio(chave);
 
   if (!historico.length) {
-    document.getElementById('dominio-historico-lista').innerHTML =
-      '<div style="color:#555;font-size:13px">Nenhuma alteração registrada ainda.</div>';
+    lista.innerHTML = '<div style="color:#555;font-size:13px">Nenhuma alteração registrada ainda.</div>';
     return;
   }
 
   const ordenado = [...historico].sort((a, b) =>
-    new Date(b.data + 'T' + b.hora) - new Date(a.data + 'T' + a.hora)
-  );
+    `${b.data} ${b.hora || ''}`.localeCompare(`${a.data} ${a.hora || ''}`));
+  const midia = m => m ? (Biblioteca.MIDIA_LABEL[m] || m) : '—';
 
-  document.getElementById('dominio-historico-lista').innerHTML = `
+  lista.innerHTML = `
     <table>
-      <colgroup>
-        <col style="width:90px">
-        <col style="width:70px">
-        <col style="width:80px">
-        <col style="width:80px">
-        <col style="width:90px">
-      </colgroup>
       <thead>
-        <tr>
-          <th>Data</th>
-          <th>Hora</th>
-          <th>Novo</th>
-          <th>Variação</th>
-        </tr>
+        <tr><th>Data</th><th>Ads (anterior → novo)</th><th>Mais antigo</th><th>Mídia</th></tr>
       </thead>
       <tbody>
         ${ordenado.map(entry => {
-          const diff = entry.novo - entry.anterior;
-          const cor = diff > 0 ? '#00c47a' : diff < 0 ? '#ff4d4d' : '#555';
+          const ant  = Number(entry.anterior) || 0;
+          const novo = Number(entry.novo) || 0;
+          const diff = novo - ant;
+          const cor  = diff > 0 ? '#00c47a' : diff < 0 ? '#ff4d4d' : '#555';
           const sinal = diff > 0 ? '+' : '';
           return `
             <tr>
-              <td>${formatarDataBR(entry.data)}</td>
-              <td style="color:#555">${entry.hora}</td>
-              <td style="font-weight:500">${entry.novo.toLocaleString()}</td>
-              <td><span style="color:${cor}">${sinal}${diff.toLocaleString()}</span></td>
-            </tr>
-          `;
+              <td>${esc(formatarDataBR(entry.data))} <span style="color:#555">${esc(entry.hora || '')}</span></td>
+              <td>${ant.toLocaleString()} → <strong>${novo.toLocaleString()}</strong> <span style="color:${cor}">(${sinal}${diff.toLocaleString()})</span></td>
+              <td>${entry.adMaisAntigo ? esc(formatarDataBR(entry.adMaisAntigo)) : '—'}</td>
+              <td>${esc(midia(entry.midia))}</td>
+            </tr>`;
         }).join('')}
       </tbody>
-    </table>
-  `;
+    </table>`;
 }
 
+function abrirHistoricoDominio(dominio) { return abrirHistoricoBiblioteca('dominio', dominio, dominio); }
+function abrirHistoricoConta(pageId, nome) {
+  return abrirHistoricoBiblioteca('conta', pageId, nome ? `${nome} · ${pageId}` : pageId);
+}
+
+window.abrirHistoricoBiblioteca = abrirHistoricoBiblioteca;
+window.abrirHistoricoConta = abrirHistoricoConta;
 window.abrirHistoricoDominio = abrirHistoricoDominio;
 
 async function editarTagLateral(id) {

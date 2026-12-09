@@ -575,3 +575,107 @@ const Dominio = (() => {
 })();
 
 window.Dominio = Dominio;
+
+/* ============================================================
+   Biblioteca — regras dos registros da Biblioteca de Anúncios
+   (domínios e contas): validação dos campos e histórico.
+   Usado por supabase.js (ao gravar) e analise.js (cache local),
+   para os dois aplicarem exatamente a mesma regra.
+
+   Campos: { adsAtivos: int >= 0, adMaisAntigo: 'YYYY-MM-DD' | null,
+             midia: 'video' | 'catalogo' | 'misto' | null }
+   Campo ausente = não mexe; null = apaga (só data e mídia).
+   Histórico: [{ data, hora, anterior, novo, adMaisAntigo, midia }]
+   (entradas antigas sem adMaisAntigo/midia continuam válidas).
+   ============================================================ */
+
+const Biblioteca = (() => {
+
+  const MIDIAS = ['video', 'catalogo', 'misto'];
+  const MIDIA_LABEL = { video: '🎬 vídeo', catalogo: '🛍 catálogo', misto: '🔀 misto' };
+
+  function agora() {
+    return {
+      data: LinkAnuncio.hoje(),
+      hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+    };
+  }
+
+  function _dataValida(s) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    const [y, m, d] = s.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+
+  // → { ok: true, campos } (só os campos presentes, normalizados) | { ok: false, erro }
+  function validar(entrada, hoje = LinkAnuncio.hoje()) {
+    const v = (typeof entrada === 'object' && entrada !== null) ? entrada : { adsAtivos: entrada };
+    const campos = {};
+
+    if ('adsAtivos' in v && v.adsAtivos !== undefined) {
+      const raw = typeof v.adsAtivos === 'string' ? v.adsAtivos.trim() : v.adsAtivos;
+      const n = Number(raw === '' || raw === null ? 0 : raw);
+      if (!Number.isInteger(n) || n < 0) return { ok: false, erro: 'Ads ativos precisa ser um número inteiro maior ou igual a 0.' };
+      campos.adsAtivos = n;
+    }
+    if ('adMaisAntigo' in v && v.adMaisAntigo !== undefined) {
+      const s = v.adMaisAntigo == null ? '' : String(v.adMaisAntigo).trim();
+      if (!s) campos.adMaisAntigo = null;
+      else if (!_dataValida(s)) return { ok: false, erro: 'Data do ad mais antigo inválida (use AAAA-MM-DD).' };
+      else if (s > hoje) return { ok: false, erro: 'A data do ad mais antigo não pode estar no futuro.' };
+      else campos.adMaisAntigo = s;
+    }
+    if ('midia' in v && v.midia !== undefined) {
+      const s = v.midia == null ? '' : String(v.midia).trim().toLowerCase();
+      if (!s) campos.midia = null;
+      else if (!MIDIAS.includes(s)) return { ok: false, erro: 'Mídia inválida: use video, catalogo ou misto.' };
+      else campos.midia = s;
+    }
+    if ('nome' in v && v.nome !== undefined) campos.nome = String(v.nome ?? '').trim() || null;
+    return { ok: true, campos };
+  }
+
+  // Aplica campos já validados a um registro { adsAtivos, adMaisAntigo, midia, historico }.
+  // Histórico: se já há entrada de hoje, atualiza essa entrada (mantém o `anterior`);
+  // senão cria uma nova com anterior = ads ativos de antes.
+  function aplicar(registro, campos, quando = agora()) {
+    const atual = {
+      adsAtivos:    Number(registro?.adsAtivos) || 0,
+      adMaisAntigo: registro?.adMaisAntigo ?? null,
+      midia:        registro?.midia ?? null,
+      historico:    Array.isArray(registro?.historico) ? registro.historico : [],
+    };
+    const novo = { ...registro, ...atual };
+    ['adsAtivos', 'adMaisAntigo', 'midia', 'nome'].forEach(k => { if (k in campos) novo[k] = campos[k]; });
+
+    const historico = atual.historico.slice();
+    const entrada = { data: quando.data, hora: quando.hora, novo: novo.adsAtivos, adMaisAntigo: novo.adMaisAntigo, midia: novo.midia };
+    let iHoje = -1;
+    historico.forEach((h, i) => { if (h && h.data === quando.data) iHoje = i; });
+    if (iHoje >= 0) historico[iHoje] = { ...historico[iHoje], ...entrada, anterior: historico[iHoje].anterior ?? atual.adsAtivos };
+    else historico.push({ data: quando.data, hora: quando.hora, anterior: atual.adsAtivos, novo: novo.adsAtivos, adMaisAntigo: novo.adMaisAntigo, midia: novo.midia });
+    novo.historico = historico;
+    return novo;
+  }
+
+  // Dias desde uma data YYYY-MM-DD até hoje (local). null se sem data.
+  function diasDesde(data, hoje = LinkAnuncio.hoje()) {
+    if (!data || !_dataValida(data)) return null;
+    const p = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+    return Math.round((p(hoje) - p(data)) / 86400000);
+  }
+
+  // Mídia de um conjunto: tudo vídeo → video; tudo catálogo → catalogo;
+  // qualquer mistura ou "misto" → misto; sem dado → null.
+  function combinarMidias(lista) {
+    const v = [...new Set((lista || []).filter(Boolean))];
+    if (!v.length) return null;
+    if (v.length === 1) return v[0];
+    return 'misto';
+  }
+
+  return { MIDIAS, MIDIA_LABEL, agora, validar, aplicar, diasDesde, combinarMidias };
+})();
+
+window.Biblioteca = Biblioteca;
