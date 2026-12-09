@@ -87,19 +87,22 @@ const Checkout = (() => {
     const urlsCheckout = fullLinhas.filter(ehCheckout);
     const urlsFinais   = fullLinhas.filter(u => !ehCheckout(u));
 
-    const domsFinaisRestantes = new Set(urlsFinais.map(dominio));
-    const domsSoDeCheckout    = new Set(urlsCheckout.map(dominio).filter(d => !domsFinaisRestantes.has(d)));
-
-    const domsCheckout = domLinhas.filter(d => ehCheckout(d) || domsSoDeCheckout.has(d.toUpperCase()));
-    const domsFinais   = domLinhas.filter(d => !domsCheckout.includes(d));
-
-    if (!urlsCheckout.length && !domsCheckout.length) return null;
-
-    // Domínio de checkout sem URL correspondente: guarda como https://dominio
-    const domsComUrl = new Set(urlsCheckout.map(dominio));
-    const extras = domsCheckout
-      .filter(d => !domsComUrl.has(d.toUpperCase()))
-      .map(d => 'https://' + d.toLowerCase());
+    let domsFinais, extras = [];
+    if (fullLinhas.length) {
+      if (!urlsCheckout.length) return null;
+      // Mantém as linhas do domFinal que batem com uma URL final restante;
+      // se nenhuma bate (ex.: domínios colados sem quebra de linha em dados
+      // antigos), refaz o domFinal a partir das URLs finais.
+      const domsRestantes = [...new Set(urlsFinais.map(dominio))];
+      domsFinais = domLinhas.filter(d => domsRestantes.includes(d.toUpperCase()));
+      if (domsFinais.length !== domsRestantes.length) domsFinais = domsRestantes;
+    } else {
+      // Sem URL completa: só o domFinal (domínio) indica o checkout
+      const domsCheckout = domLinhas.filter(d => ehCheckout(d));
+      if (!domsCheckout.length) return null;
+      domsFinais = domLinhas.filter(d => !ehCheckout(d));
+      extras = domsCheckout.map(d => 'https://' + d.toLowerCase());
+    }
 
     const checkoutUrls = juntarLinhas(urlsCheckout, extras);
     const qtdFinais = fullLinhas.length ? urlsFinais.length : domsFinais.length;
