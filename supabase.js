@@ -200,38 +200,136 @@ const SupabaseStorage = (() => {
     if (error) console.error('Error deleting monitorada:', error);
   }
 
-  // ── Domínios biblioteca ───────────────────────────────────────────────
+  // ── Biblioteca de Anúncios: domínios e contas ────────────────────────
+  //
+  // INTERFACE PARA O SCRIPT DE AUTOMAÇÃO (e para a tela)
+  //
+  // Tabela public.dominios_biblioteca — chave `dominio` (texto, como digitado
+  // no funil; hoje em MAIÚSCULAS). Colunas:
+  //   ads_ativos int · ad_mais_antigo date (null) · midia text (null) ·
+  //   historico jsonb · updated_at timestamptz
+  // Tabela public.contas_biblioteca — chave `page_id` (ID da página na
+  // Biblioteca, só dígitos). Colunas:
+  //   nome text · ads_ativos int · ad_mais_antigo date · midia text ·
+  //   historico jsonb · atualizado_em timestamptz
+  //
+  //   midia: 'video' | 'catalogo' | 'misto' | null
+  //   historico: [{ data:'YYYY-MM-DD', hora:'HH:MM', anterior:int, novo:int,
+  //                 adMaisAntigo:'YYYY-MM-DD'|null, midia:'video'|...|null }]
+  //   Regra do histórico: se já existe entrada com data = hoje, ela é
+  //   atualizada (o `anterior` fica o do começo do dia); senão entra uma
+  //   nova com anterior = ads_ativos antes da gravação. Toda gravação conta
+  //   como checagem, mesmo com o número igual.
+  //
+  // Pelo app (ou num script que carregue storage.js + supabase.js):
+  //   SupabaseStorage.salvarAdsAtivos('DOMINIO.COM', 37)                 // formato antigo
+  //   SupabaseStorage.salvarAdsAtivos('DOMINIO.COM', { adsAtivos: 37, adMaisAntigo: '2026-11-02', midia: 'video' })
+  //   SupabaseStorage.salvarContaBiblioteca('61550000000000000', { nome: 'Fulano', adsAtivos: 12 })
+  //   Campo ausente não é sobrescrito; null apaga data/mídia.
+  //   Retorno: { ok: true } | { ok: false, erro } (nada é gravado se inválido).
+  // Um script que grave direto na tabela deve seguir a mesma regra.
+
+  const LOCAL_CONTAS_KEY = 'funil-tracker-contas-biblioteca';
+
+  function _registroDe(r) {
+    return {
+      adsAtivos:    r?.ads_ativos || 0,
+      adMaisAntigo: r?.ad_mais_antigo || null,
+      midia:        r?.midia || null,
+      historico:    Array.isArray(r?.historico) ? r.historico : [],
+    };
+  }
 
   async function loadDominiosBiblioteca() {
-    const { data, error } = await db.from('dominios_biblioteca').select('dominio,ads_ativos,historico');
+    let { data, error } = await db.from('dominios_biblioteca').select('dominio,ads_ativos,ad_mais_antigo,midia,historico');
+    if (error) {
+      // Colunas novas ainda não criadas: lê só as antigas
+      console.warn('dominios_biblioteca: lendo sem ad_mais_antigo/midia —', error.message);
+      ({ data, error } = await db.from('dominios_biblioteca').select('dominio,ads_ativos,historico'));
+    }
     if (error) { console.error('Error loading dominios_biblioteca:', error); return {}; }
     const map = {};
-    (data || []).forEach(r => { map[r.dominio] = { adsAtivos: r.ads_ativos || 0, historico: r.historico || [] }; });
+    (data || []).forEach(r => { map[r.dominio] = _registroDe(r); });
     return map;
   }
 
-  async function salvarAdsAtivos(dominio, novoValor) {
-    const { data } = await db.from('dominios_biblioteca').select('ads_ativos,historico').eq('dominio', dominio).single();
-    const valorAnterior = data?.ads_ativos ?? 0;
-    if (valorAnterior === novoValor) return;
-    const historico = data?.historico || [];
-    historico.push({
-      data: LinkAnuncio.hoje(),
-      hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-      anterior: valorAnterior,
-      novo: novoValor,
-    });
-    const { error } = await db.from('dominios_biblioteca').upsert(
-      { dominio, ads_ativos: novoValor, historico, updated_at: new Date().toISOString() },
-      { onConflict: 'dominio' }
-    );
-    if (error) console.error('Error saving ads_ativos:', error);
+  async function loadContasBiblioteca() {
+    const { data, error } = await db.from('contas_biblioteca').select('page_id,nome,ads_ativos,ad_mais_antigo,midia,historico');
+    if (error) {
+      console.error('Error loading contas_biblioteca:', error);
+      try { return JSON.parse(localStorage.getItem(LOCAL_CONTAS_KEY) || '{}'); } catch { return {}; }
+    }
+    const map = {};
+    (data || []).forEach(r => { map[r.page_id] = { nome: r.nome || null, ..._registroDe(r) }; });
+    try { localStorage.setItem(LOCAL_CONTAS_KEY, JSON.stringify(map)); } catch {}
+    return map;
+  }
+
+  // Lê o registro atual, aplica a regra do histórico e grava só as colunas enviadas.
+  async function _salvarBiblioteca(tabela, colChave, chave, valor, colAtualizado) {
+    chave = String(chave ?? '').trim();
+    if (!chave) return { ok: false, erro: 'Chave vazia.' };
+    const v = Biblioteca.validar(valor);
+    if (!v.ok) return v;
+
+    let { data, error: errLeitura } = await db.from(tabela)
+      .select('ads_ativos,ad_mais_antigo,midia,historico').eq(colChave, chave).maybeSingle();
+    if (errLeitura && tabela === 'dominios_biblioteca') {
+      // Migração da Fase 2 ainda não rodada: gravar só o número continua funcionando
+      if ('adMaisAntigo' in v.campos || 'midia' in v.campos) {
+        return { ok: false, erro: 'Rode migrations/2026-12-09-fase2-biblioteca.sql para gravar data e mídia.' };
+      }
+      ({ data, error: errLeitura } = await db.from(tabela).select('ads_ativos,historico').eq(colChave, chave).maybeSingle());
+    }
+    if (errLeitura) { console.error(`Error reading ${tabela}:`, errLeitura); return { ok: false, erro: errLeitura.message }; }
+
+    const novo = Biblioteca.aplicar(_registroDe(data), v.campos);
+    const row = { [colChave]: chave, ads_ativos: novo.adsAtivos, historico: novo.historico, [colAtualizado]: new Date().toISOString() };
+    if ('adMaisAntigo' in v.campos) row.ad_mais_antigo = novo.adMaisAntigo;
+    if ('midia' in v.campos)        row.midia          = novo.midia;
+    if ('nome' in v.campos)         row.nome           = v.campos.nome;
+
+    const { error } = await db.from(tabela).upsert(row, { onConflict: colChave });
+    if (error) { console.error(`Error saving ${tabela}:`, error); return { ok: false, erro: error.message }; }
+    return { ok: true, registro: novo };
+  }
+
+  // valor: número (formato antigo) ou { adsAtivos, adMaisAntigo, midia }
+  async function salvarAdsAtivos(dominio, valor) {
+    return _salvarBiblioteca('dominios_biblioteca', 'dominio', dominio, valor, 'updated_at');
+  }
+
+  async function salvarContaBiblioteca(pageId, campos) {
+    const r = await _salvarBiblioteca('contas_biblioteca', 'page_id', pageId, campos || {}, 'atualizado_em');
+    // Fallback local: mantém a cópia em localStorage em dia
+    try {
+      const v = Biblioteca.validar(campos || {});
+      if (v.ok) {
+        const local = JSON.parse(localStorage.getItem(LOCAL_CONTAS_KEY) || '{}');
+        const anterior = local[pageId] || {};
+        const reg = r.ok ? r.registro : Biblioteca.aplicar(anterior, v.campos);
+        local[pageId] = { ...reg, nome: 'nome' in v.campos ? v.campos.nome : (anterior.nome ?? null) };
+        localStorage.setItem(LOCAL_CONTAS_KEY, JSON.stringify(local));
+      }
+    } catch {}
+    return r;
   }
 
   async function getHistoricoDominio(dominio) {
-    const { data, error } = await db.from('dominios_biblioteca').select('historico,ads_ativos').eq('dominio', dominio).single();
-    if (error) return { historico: [], adsAtivos: 0 };
-    return { historico: data?.historico || [], adsAtivos: data?.ads_ativos || 0 };
+    const { data, error } = await db.from('dominios_biblioteca').select('historico,ads_ativos').eq('dominio', dominio).maybeSingle();
+    if (error || !data) return { historico: [], adsAtivos: 0 };
+    return { historico: data.historico || [], adsAtivos: data.ads_ativos || 0 };
+  }
+
+  async function getHistoricoConta(pageId) {
+    const { data, error } = await db.from('contas_biblioteca').select('historico,ads_ativos').eq('page_id', pageId).maybeSingle();
+    if (error || !data) {
+      try {
+        const local = JSON.parse(localStorage.getItem(LOCAL_CONTAS_KEY) || '{}')[pageId];
+        return { historico: local?.historico || [], adsAtivos: local?.adsAtivos || 0 };
+      } catch { return { historico: [], adsAtivos: 0 }; }
+    }
+    return { historico: data.historico || [], adsAtivos: data.ads_ativos || 0 };
   }
 
   // ── Imagem do criativo (Storage) ──────────────────────────────────────
@@ -244,5 +342,6 @@ const SupabaseStorage = (() => {
     return db.storage.from('criativos').getPublicUrl(`${funilId}.jpg`).data.publicUrl;
   }
 
-  return { loadFunnels, syncFunnels, migrarLocalStorage, loadMonitoradas, saveMonitorada, deleteMonitorada, loadDominiosBiblioteca, salvarAdsAtivos, getHistoricoDominio, uploadImagemCriativo };
+  return { loadFunnels, syncFunnels, migrarLocalStorage, loadMonitoradas, saveMonitorada, deleteMonitorada, loadDominiosBiblioteca, salvarAdsAtivos, getHistoricoDominio,
+           loadContasBiblioteca, salvarContaBiblioteca, getHistoricoConta, uploadImagemCriativo };
 })();

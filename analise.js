@@ -26,11 +26,16 @@ const Analise = (() => {
   // ── Ads na biblioteca (Supabase + localStorage fallback) ─────────────
 
   let _dominiosBibliotecaCache = null;
+  let _contasBibliotecaCache   = null;
+  let _showToast = () => {};
 
   async function _ensureDominiosCache() {
-    if (!_dominiosBibliotecaCache) {
-      _dominiosBibliotecaCache = await SupabaseStorage.loadDominiosBiblioteca();
-    }
+    const [doms, contas] = await Promise.all([
+      _dominiosBibliotecaCache ? _dominiosBibliotecaCache : SupabaseStorage.loadDominiosBiblioteca(),
+      _contasBibliotecaCache   ? _contasBibliotecaCache   : SupabaseStorage.loadContasBiblioteca(),
+    ]);
+    _dominiosBibliotecaCache = doms || {};
+    _contasBibliotecaCache   = contas || {};
     return _dominiosBibliotecaCache;
   }
 
@@ -46,36 +51,73 @@ const Analise = (() => {
     catch { return {}; }
   }
 
-  function saveAdsLibraryCount(domain, val) {
-    const n = parseInt(val, 10);
-    const safeVal = !isNaN(n) && n > 0 ? n : 0;
+  // ── Gravação na Biblioteca (domínio ou conta) ─────────────────────────
+  // Valida, atualiza o cache local na hora (mesma regra de histórico do
+  // Supabase, em Biblioteca.aplicar) e grava em segundo plano.
 
-    // Atualizar cache local imediatamente
-    if (!_dominiosBibliotecaCache) _dominiosBibliotecaCache = {};
-    if (!_dominiosBibliotecaCache[domain]) _dominiosBibliotecaCache[domain] = { adsAtivos: 0, historico: [] };
-    const cacheEntry   = _dominiosBibliotecaCache[domain];
-    const valorAnterior = cacheEntry.adsAtivos;
-    cacheEntry.adsAtivos = safeVal;
-    const hoje = LinkAnuncio.hoje();
-    const hist = cacheEntry.historico || [];
-    const ultimaEntradaHoje = hist.length && hist[hist.length - 1].data === hoje && hist[hist.length - 1].novo === safeVal;
+  const CAMPO_POR_CLASSE = {
+    'dom-lib-input': 'adsAtivos', 'dom-lib-data': 'adMaisAntigo', 'dom-lib-midia': 'midia',
+    'conta-lib-input': 'adsAtivos', 'conta-lib-data': 'adMaisAntigo', 'conta-lib-midia': 'midia',
+  };
 
-    if (!ultimaEntradaHoje) {
-      cacheEntry.historico = [...hist, {
-        data: hoje,
-        hora: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-        anterior: valorAnterior,
-        novo: safeVal,
-      }];
+  function _valorAtual(reg, campo) {
+    if (!reg) return campo === 'adsAtivos' ? '' : null;
+    return reg[campo] ?? null;
+  }
+
+  function _mesmoValor(reg, campo, valor) {
+    const atual = _valorAtual(reg, campo);
+    if (campo === 'adsAtivos') {
+      if (valor === '' || valor == null) return atual === '' || atual === 0;
+      return Number(valor) === Number(atual);
+    }
+    return (valor || null) === (atual || null);
+  }
+
+  function salvarBiblioteca(tipo, chave, campo, valor, nome) {
+    const ehConta = tipo === 'conta';
+    const cache = ehConta
+      ? (_contasBibliotecaCache || (_contasBibliotecaCache = {}))
+      : (_dominiosBibliotecaCache || (_dominiosBibliotecaCache = {}));
+    const reg = cache[chave];
+    if (_mesmoValor(reg, campo, valor)) return;
+
+    const entrada = { [campo]: campo === 'adsAtivos' ? (valor === '' ? 0 : valor) : (valor || null) };
+    if (ehConta && nome && !reg?.nome) entrada.nome = nome;
+    const v = Biblioteca.validar(entrada);
+    if (!v.ok) {
+      _showToast(v.erro, 4000);
+      atualizarBlocosBiblioteca();   // volta o campo ao valor salvo
+      return;
     }
 
-    // Persistir no Supabase (async, sem bloquear UI)
-    SupabaseStorage.salvarAdsAtivos(domain, safeVal).catch(console.error);
+    cache[chave] = { ...(ehConta ? { nome: reg?.nome ?? null } : {}), ...Biblioteca.aplicar(reg || {}, v.campos) };
 
-    // Re-renderizar a lista para refletir a tag de tendência imediatamente
-    refreshDomAnuncioList(GlobalFilters.filter(_getFunnels()));
-    // Ofertas: só recalcula os números da biblioteca (grupos e cards abertos ficam)
-    renderOfertasLista();
+    const gravar = ehConta
+      ? SupabaseStorage.salvarContaBiblioteca(chave, v.campos)
+      : SupabaseStorage.salvarAdsAtivos(chave, v.campos);
+    gravar.then(r => { if (r && !r.ok) _showToast('Não foi possível salvar na Biblioteca: ' + r.erro, 5000); })
+          .catch(e => { console.error(e); _showToast('Erro ao salvar na Biblioteca.', 4000); });
+
+    atualizarBlocosBiblioteca();
+  }
+
+  // Re-renderiza o que mostra dados da Biblioteca (sem reagrupar ofertas)
+  function atualizarBlocosBiblioteca() {
+    setTimeout(() => {
+      const ativo = document.activeElement;
+      const classe = ativo && Object.keys(CAMPO_POR_CLASSE).find(c => ativo.classList?.contains(c));
+      const alvo = classe ? { classe, dom: ativo.dataset.dom, page: ativo.dataset.pageId } : null;
+
+      refreshDomAnuncioList(GlobalFilters.filter(_getFunnels()));
+      refreshContasList();
+      renderOfertasLista();
+
+      if (alvo) {
+        const sel = '.' + alvo.classe + (alvo.dom != null ? `[data-dom="${CSS.escape(alvo.dom)}"]` : `[data-page-id="${CSS.escape(alvo.page || '')}"]`);
+        document.querySelector(sel)?.focus();
+      }
+    }, 0);
   }
 
   // ── Helpers de domínio ────────────────────────────────────────────────
@@ -691,6 +733,7 @@ const Analise = (() => {
             <span style="font-size:10px;color:var(--text-muted);white-space:nowrap">Ads ativos:</span>
             <input type="number" min="0" class="dom-lib-input" data-dom="${esc(dom)}" value="${esc(String(libCount))}" placeholder="—" style="width:56px;padding:2px 5px;font-size:11px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text)">
             ${trendTagHTML(dom, libCount)}
+            ${camposExtrasHTML('dom', `data-dom="${esc(dom)}"`, _dominiosBibliotecaCache?.[dom])}
             ${pico != null ? `<span style="font-size:10px;color:#a78bfa;white-space:nowrap">🔺 pico: ${pico.toLocaleString('pt-BR')}</span>` : ''}
             ${media != null ? `<span style="font-size:10px;color:#60a5fa;white-space:nowrap">📊 média: ${Math.round(media.media).toLocaleString('pt-BR')} (${media.registros}× checado)</span>` : ''}
             <a href="${esc(fbLibUrl)}" target="_blank" rel="noopener" title="Buscar na Biblioteca de Anúncios" style="text-decoration:none;line-height:1;font-size:14px">🔍</a>
@@ -924,13 +967,44 @@ const Analise = (() => {
 
   // ── Ofertas e Contas: helpers de exibição ────────────────────────────
 
+  function haDiasTxt(data) {
+    const d = Biblioteca.diasDesde(data);
+    if (d == null) return '';
+    return d === 0 ? 'hoje' : d === 1 ? 'há 1 dia' : `há ${d} dias`;
+  }
+
+  function fmtDataCompleta(d) {
+    if (!d) return '—';
+    const p = d.split('-');
+    return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : d;
+  }
+
+  function midiaTxt(m) { return m ? (Biblioteca.MIDIA_LABEL[m] || m) : '—'; }
+
+  function adMaisAntigoTxt(d) {
+    return d ? `${fmtDataCompleta(d)} <span class="oferta-muted">(${esc(haDiasTxt(d))})</span>` : '—';
+  }
+
+  // Inputs "mais antigo" (date) e mídia (select). prefixo: 'dom' | 'conta'
+  function camposExtrasHTML(prefixo, attrs, reg) {
+    const data  = reg?.adMaisAntigo || '';
+    const midia = reg?.midia || '';
+    const opt = (v, l) => `<option value="${v}"${midia === v ? ' selected' : ''}>${l}</option>`;
+    return `
+      <span class="bib-campo"><span class="bib-rotulo">mais antigo:</span>
+        <input type="date" class="${prefixo}-lib-data bib-data" ${attrs} value="${esc(data)}" max="${esc(LinkAnuncio.hoje())}">
+        ${data ? `<span class="bib-rotulo">${esc(haDiasTxt(data))}</span>` : ''}</span>
+      <select class="${prefixo}-lib-midia bib-midia" ${attrs} title="Tipo de mídia na Biblioteca">
+        ${opt('', '—')}${opt('video', '🎬 vídeo')}${opt('catalogo', '🛍 catálogo')}${opt('misto', '🔀 misto')}
+      </select>`;
+  }
+
   const NICHO_OPTIONS = `<option value="">Todos os nichos</option>
                   <option>WL</option><option>DB</option><option>MM</option>
                   <option>ED</option><option>NR</option><option>DA</option>
                   <option>PT</option><option>VL</option><option>TN</option>
                   <option>PU</option><option>RJ</option><option>RE</option><option>PA</option><option>CP</option><option>LF</option>`;
 
-  const FASE2 = '<span class="oferta-fase2" title="disponível na Fase 2">—</span>';
 
   function ofertaPillHTML(oferta) {
     if (!oferta) return '';
@@ -973,6 +1047,7 @@ const Analise = (() => {
               <option value="crescimento">Crescimento</option>
               <option value="contas">Nº de contas</option>
               <option value="recente">Cadastro mais recente</option>
+              <option value="ad-antigo">Ad mais antigo</option>
               <option value="antigo">1º cadastro mais antigo</option>
             </select>
             <select id="oferta-nicho" class="oferta-select">${NICHO_OPTIONS}</select>
@@ -1007,10 +1082,16 @@ const Analise = (() => {
         ].join(' ').toLowerCase();
         if (!hay.includes(busca)) return;
       }
-      const ads = Ofertas.adsAtivos(o, idx);
-      const alertas = Ofertas.alertas(o, idx, _grupoOfertas, hoje);
+      const contas  = _contasBibliotecaCache || {};
+      const ads     = Ofertas.adsAtivos(o, idx);
+      const adsC    = Ofertas.adsContas(o, contas);
+      const antigo  = Ofertas.adMaisAntigo(o, idx, contas);
+      const midia   = Ofertas.midia(o, idx, contas);
+      const alertas = Ofertas.alertas(o, idx, _grupoOfertas, hoje, contas);
       if (soAlerta && !alertas.length) return;
-      lista.push({ o, funisPeriodo, ads, alertas, idx });
+      // Ordenação por ads: contas quando houver dado, senão domínios
+      const adsOrdem = adsC.temDados ? adsC : ads;
+      lista.push({ o, funisPeriodo, ads, adsC, adsOrdem, antigo, midia, alertas, idx, contas });
     });
 
     const nulosNoFim = (a, b, fn) => {
@@ -1023,8 +1104,9 @@ const Analise = (() => {
     const desempate = (a, b) => b.o.funis.length - a.o.funis.length || a.o.chave.localeCompare(b.o.chave);
     lista.sort((a, b) => {
       let r = 0;
-      if (ordem === 'ads')              r = nulosNoFim(a, b, x => x.ads.temDados ? x.ads.atual : null);
-      else if (ordem === 'crescimento') r = nulosNoFim(a, b, x => x.ads.crescimento);
+      if (ordem === 'ads')              r = nulosNoFim(a, b, x => x.adsOrdem.temDados ? x.adsOrdem.atual : null);
+      else if (ordem === 'crescimento') r = nulosNoFim(a, b, x => x.adsOrdem.crescimento);
+      else if (ordem === 'ad-antigo')   r = (a.antigo || '9999').localeCompare(b.antigo || '9999');
       else if (ordem === 'contas')      r = b.o.contas.size - a.o.contas.size;
       else if (ordem === 'recente')     r = (b.o.ultimo || '').localeCompare(a.o.ultimo || '');
       else if (ordem === 'antigo')      r = (a.o.primeiro || '9999').localeCompare(b.o.primeiro || '9999');
@@ -1047,7 +1129,7 @@ const Analise = (() => {
       Pagination.controlsHTML(page, totalPages, total, _perOfertas, 'ofertas');
   }
 
-  function ofertaCardHTML({ o, funisPeriodo, ads, alertas, idx }) {
+  function ofertaCardHTML({ o, funisPeriodo, ads, adsC, antigo, midia, alertas, idx, contas }) {
     const aberta = _ofertasAbertas.has(o.chave);
     const nichoTags = o.nichos.map(n =>
       `<span class="tag tag-nicho nicho-${esc(n)}" style="font-size:10px;padding:1px 6px">${esc(n)}</span>`).join('');
@@ -1064,8 +1146,8 @@ const Analise = (() => {
     ].map(esc).join(' · ');
     const plataformas = o.plataformas.length
       ? `<span class="oferta-checkout" title="Plataformas de checkout (só informação)">🛒 ${esc(o.plataformas.join(', '))}</span>` : '';
-    const adsHtml = ads.temDados
-      ? `<strong>${ads.atual.toLocaleString('pt-BR')}</strong> ${trendSomaHTML(ads.atual, ads.anterior)}`
+    const somaHtml = x => x.temDados
+      ? `<strong>${x.atual.toLocaleString('pt-BR')}</strong> ${trendSomaHTML(x.atual, x.anterior)}`
       : '—';
     const alertasHtml = alertas.map(a =>
       `<span class="oferta-alerta oferta-alerta--${esc(a.tipo)}">${esc(a.texto)}</span>`).join('');
@@ -1079,26 +1161,31 @@ const Analise = (() => {
         </div>
         <div class="oferta-card__meta">${contagens} ${plataformas}</div>
         <div class="oferta-card__ads">
-          <span>Ads ativos (domínios): ${adsHtml}</span>
-          <span>Ads ativos (contas): ${FASE2}</span>
-          <span>Ad mais antigo: ${FASE2}</span>
-          <span>Mídia: ${FASE2}</span>
+          <span>Ads ativos (contas): ${somaHtml(adsC)}</span>
+          <span>Ads ativos (domínios): ${somaHtml(ads)}</span>
+          <span>Ad mais antigo: ${adMaisAntigoTxt(antigo)}</span>
+          <span>Mídia: ${esc(midiaTxt(midia))}</span>
         </div>
         ${alertasHtml ? `<div class="oferta-card__alertas">${alertasHtml}</div>` : ''}
       </div>
-      ${aberta ? ofertaCorpoHTML(o, idx) : ''}
+      ${aberta ? ofertaCorpoHTML(o, idx, contas) : ''}
     </div>`;
   }
 
-  function ofertaCorpoHTML(o, idx) {
+  function ofertaCorpoHTML(o, idx, contasCache) {
     const contas = [...o.contas.values()].sort((a, b) => b.funis.length - a.funis.length);
-    const contasRows = contas.map(c => `<tr>
+    const contasRows = contas.map(c => {
+      const reg = c.id ? contasCache[c.id] : null;
+      return `<tr>
         <td>${esc(c.nome)}</td>
         <td>${idContaHTML(c)}</td>
         <td>${c.funis.length}</td>
         <td class="oferta-tabela__doms">${esc([...c.dominios].join(', ') || '—')}</td>
-        <td>${FASE2}</td><td>${FASE2}</td><td>${FASE2}</td>
-      </tr>`).join('');
+        <td>${reg ? `${Number(reg.adsAtivos || 0).toLocaleString('pt-BR')} ${trendHistHTML(reg.historico || [], reg.adsAtivos || 0)}` : '—'}</td>
+        <td>${adMaisAntigoTxt(reg?.adMaisAntigo)}</td>
+        <td>${esc(midiaTxt(reg?.midia))}</td>
+      </tr>`;
+    }).join('');
 
     const nomeConta = k => o.contas.get(k)?.nome || k;
     const doms = [...o.domsAnuncio.values()].sort((a, b) => b.funis.length - a.funis.length);
@@ -1109,6 +1196,8 @@ const Analise = (() => {
         <td><a href="${esc(d.url || 'https://' + d.dom)}" target="_blank" rel="noopener">${esc(d.dom)}</a></td>
         <td>${e ? e.adsAtivos.toLocaleString('pt-BR') : '—'}</td>
         <td>${e ? trendHistHTML(e.historico, e.adsAtivos) : ''}</td>
+        <td>${adMaisAntigoTxt(e?.adMaisAntigo)}</td>
+        <td>${esc(midiaTxt(e?.midia))}</td>
         <td>${d.funis.length}</td>
         <td class="oferta-tabela__doms">${esc([...d.contas].map(nomeConta).join(', '))}</td>
         <td style="white-space:nowrap">
@@ -1132,7 +1221,7 @@ const Analise = (() => {
 
       <div class="analysis-list__heading">Domínios de anúncio</div>
       ${doms.length ? `<div class="oferta-tabela-wrap"><table class="oferta-tabela">
-        <thead><tr><th>Domínio</th><th>Ads ativos</th><th>Tendência</th><th>Funis</th><th>Contas</th><th></th></tr></thead>
+        <thead><tr><th>Domínio</th><th>Ads ativos</th><th>Tendência</th><th>Mais antigo</th><th>Mídia</th><th>Funis</th><th>Contas</th><th></th></tr></thead>
         <tbody>${domsRows}</tbody>
       </table></div>` : '<p class="analysis-no-results">Nenhum domínio de anúncio.</p>'}
 
@@ -1185,10 +1274,26 @@ const Analise = (() => {
           </div>
           <div style="font-size:10px;margin-bottom:4px">${idContaHTML(c)}</div>
           ${pills ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:4px">${pills}</div>` : ''}
-          <div style="font-size:10px;color:var(--text-muted)">Ads ativos: ${FASE2}</div>
+          ${contaCamposHTML(c)}
         </div>
       </div>`;
     }).join('') + Pagination.controlsHTML(page, totalPages, total, _ANALISE_PER, 'contas');
+  }
+
+  // Campos da Biblioteca de uma conta (só com ID da página)
+  function contaCamposHTML(c) {
+    if (!c.id) return '<div style="font-size:10px;color:var(--text-muted)">sem ID da página: não dá para registrar na Biblioteca</div>';
+    const reg = _contasBibliotecaCache?.[c.id];
+    const ads = reg && reg.adsAtivos != null ? String(reg.adsAtivos) : '';
+    const attrs = `data-page-id="${esc(c.id)}" data-nome="${esc(c.nome)}"`;
+    return `<div class="bib-linha">
+      <span class="bib-rotulo">Ads ativos:</span>
+      <input type="number" min="0" class="conta-lib-input bib-ads" ${attrs} value="${esc(ads)}" placeholder="—">
+      ${reg ? trendHistHTML(reg.historico || [], reg.adsAtivos || 0) : ''}
+      ${camposExtrasHTML('conta', attrs, reg)}
+      <span style="cursor:pointer;font-size:14px;line-height:1" data-hist-conta="${esc(c.id)}" data-nome="${esc(c.nome)}" title="Ver histórico da conta">📋</span>
+      ${c.status === 'ok' ? `<a href="${esc(Ofertas.urlBibliotecaPagina(c.id))}" target="_blank" rel="noopener" title="Ver anúncios ativos da página na Biblioteca" style="text-decoration:none;font-size:14px;line-height:1">🔍</a>` : ''}
+    </div>`;
   }
 
   function refreshContasList() {
@@ -1289,8 +1394,19 @@ const Analise = (() => {
 
   // ── Inicialização ─────────────────────────────────────────────────────
 
-  function init(getFunnels) {
+  // change/focusout de um campo da Biblioteca (domínio ou conta)
+  function salvarCampoBiblioteca(el) {
+    const classe = el && Object.keys(CAMPO_POR_CLASSE).find(c => el.classList?.contains(c));
+    if (!classe) return;
+    const campo = CAMPO_POR_CLASSE[classe];
+    const valor = String(el.value ?? '').trim();
+    if (classe.startsWith('dom-')) salvarBiblioteca('dominio', el.dataset.dom, campo, valor);
+    else                           salvarBiblioteca('conta', el.dataset.pageId, campo, valor, el.dataset.nome);
+  }
+
+  function init(getFunnels, showToast) {
     _getFunnels = getFunnels;
+    if (showToast) _showToast = showToast;
 
     // Pré-carregar dados do Supabase para ter ads_ativos disponíveis no primeiro render
     _ensureDominiosCache().then(() => refresh()).catch(console.error);
@@ -1401,14 +1517,12 @@ const Analise = (() => {
         refreshVslList(GlobalFilters.filter(_getFunnels()));
         return;
       }
-      const inp = e.target.closest('.dom-lib-input');
-      if (!inp) return;
-      saveAdsLibraryCount(inp.dataset.dom, inp.value.trim());
+      salvarCampoBiblioteca(e.target);
     });
-    intelEl.addEventListener('focusout', e => {
-      const inp = e.target.closest('.dom-lib-input');
-      if (!inp) return;
-      saveAdsLibraryCount(inp.dataset.dom, inp.value.trim());
+    intelEl.addEventListener('focusout', e => salvarCampoBiblioteca(e.target));
+    intelEl.addEventListener('click', e => {
+      const h = e.target.closest('[data-hist-conta]');
+      if (h) abrirHistoricoConta(h.dataset.histConta, h.dataset.nome);
     });
 
     document.getElementById('btn-fechar-mfd').addEventListener('click', fecharModalFunil);

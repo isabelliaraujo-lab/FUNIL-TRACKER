@@ -222,7 +222,8 @@ const Ofertas = (() => {
     Object.entries(cache || {}).forEach(([bruto, v]) => {
       const k = chave(bruto);
       if (!k) return;
-      const entrada = { chave: bruto, adsAtivos: Number(v?.adsAtivos) || 0, historico: Array.isArray(v?.historico) ? v.historico : [] };
+      const entrada = { chave: bruto, adsAtivos: Number(v?.adsAtivos) || 0, adMaisAntigo: v?.adMaisAntigo || null,
+                        midia: v?.midia || null, historico: Array.isArray(v?.historico) ? v.historico : [] };
       const atual = idx.get(k);
       if (!atual || _ultimoRegistro(entrada.historico) > _ultimoRegistro(atual.historico)) idx.set(k, entrada);
     });
@@ -244,7 +245,70 @@ const Ofertas = (() => {
     return { temDados, atual, anterior, crescimento: temDados ? atual - anterior : null };
   }
 
+  // ── Contas na Biblioteca (chave = ID da página) ───────────────────────
+
+  // Registros de conta da oferta: [{ conta, reg }] só das contas com ID e dado
+  function _contasComDado(oferta, contasCache) {
+    const out = [];
+    oferta.contas.forEach(c => {
+      const reg = c.id ? contasCache?.[c.id] : null;
+      if (reg) out.push({ conta: c, reg });
+    });
+    return out;
+  }
+
+  // Soma de ads ativos das contas da oferta. → { temDados, atual, anterior, crescimento }
+  function adsContas(oferta, contasCache) {
+    let temDados = false, atual = 0, anterior = 0;
+    _contasComDado(oferta, contasCache).forEach(({ reg }) => {
+      temDados = true;
+      const ads = Number(reg.adsAtivos) || 0;
+      atual += ads;
+      const h = reg.historico || [];
+      const ult = h[h.length - 1];
+      anterior += ult && ult.anterior != null ? Number(ult.anterior) || 0 : ads;
+    });
+    return { temDados, atual, anterior, crescimento: temDados ? atual - anterior : null };
+  }
+
+  // Registros de domínio + conta da oferta (para data, mídia e checagem)
+  function _registros(oferta, idx, contasCache) {
+    const regs = [];
+    oferta.domsAnuncio.forEach((_, dom) => { const e = idx.get(dom); if (e) regs.push(e); });
+    _contasComDado(oferta, contasCache).forEach(({ reg }) => regs.push(reg));
+    return regs;
+  }
+
+  // Data mais antiga entre domínios e contas (YYYY-MM-DD) ou null
+  function adMaisAntigo(oferta, idx, contasCache) {
+    const datas = _registros(oferta, idx, contasCache).map(r => r.adMaisAntigo).filter(Boolean).sort();
+    return datas[0] || null;
+  }
+
+  function midia(oferta, idx, contasCache) {
+    return Biblioteca.combinarMidias(_registros(oferta, idx, contasCache).map(r => r.midia));
+  }
+
+  // Data da última checagem (último registro do histórico) entre domínios e contas
+  function ultimaChecagem(oferta, idx, contasCache) {
+    let ult = null;
+    _registros(oferta, idx, contasCache).forEach(r => {
+      (r.historico || []).forEach(h => { if (h?.data && (!ult || h.data > ult)) ult = h.data; });
+    });
+    return ult;
+  }
+
   // ── Alertas ──────────────────────────────────────────────────────────
+
+  const DIAS_DADO_VELHO = 3;
+
+  function _zerou(reg) {
+    const h = reg?.historico || [];
+    if (!h.length) return false;
+    const ult = h[h.length - 1];
+    if (Number(ult.novo) !== 0 || (Number(reg.adsAtivos) || 0) !== 0) return false;
+    return h.some(x => Number(x.novo) > 0 || Number(x.anterior) > 0);
+  }
 
   function _diasAtras(hoje, n) {
     const [y, m, d] = hoje.split('-').map(Number);
@@ -254,21 +318,32 @@ const Ofertas = (() => {
   }
 
   // → [{ tipo, texto }]
-  function alertas(oferta, idx, grupo, hoje) {
+  function alertas(oferta, idx, grupo, hoje, contasCache = {}) {
     const out = [];
     const limite = _diasAtras(hoje, DIAS_NOVO - 1);
+    const contasDado = _contasComDado(oferta, contasCache);
+    const contaAtiva = contasDado.some(({ reg }) => (Number(reg.adsAtivos) || 0) > 0);
 
-    // domínio zerou
+    // domínio zerou (com conta ativa vira "conta segue ativa")
     oferta.domsAnuncio.forEach((_, dom) => {
-      const e = idx.get(dom);
-      if (!e || !e.historico.length) return;
-      const ult = e.historico[e.historico.length - 1];
-      if (Number(ult.novo) !== 0 || e.adsAtivos !== 0) return;
-      const jaTeve = e.historico.some(h => Number(h.novo) > 0 || Number(h.anterior) > 0);
-      if (!jaTeve) return;
+      if (!_zerou(idx.get(dom))) return;
+      if (contaAtiva) { out.push({ tipo: 'zerou', texto: `domínio ${dom} zerou, conta segue ativa` }); return; }
       const outroAtivo = [...oferta.domsAnuncio.keys()].some(o => o !== dom && (idx.get(o)?.adsAtivos || 0) > 0);
       if (outroAtivo) out.push({ tipo: 'zerou', texto: `domínio ${dom} zerou` });
     });
+
+    // conta zerou (mesma lógica: outra conta da oferta segue > 0)
+    contasDado.forEach(({ conta, reg }) => {
+      if (!_zerou(reg)) return;
+      const outraAtiva = contasDado.some(x => x.conta.chave !== conta.chave && (Number(x.reg.adsAtivos) || 0) > 0);
+      if (outraAtiva) out.push({ tipo: 'zerou', texto: `conta ${conta.nome} zerou` });
+    });
+
+    if (midia(oferta, idx, contasCache) === 'catalogo') out.push({ tipo: 'catalogo', texto: '🛍 só catálogo' });
+
+    const ult = ultimaChecagem(oferta, idx, contasCache);
+    const dias = ult ? Biblioteca.diasDesde(ult, hoje) : null;
+    if (dias != null && dias > DIAS_DADO_VELHO) out.push({ tipo: 'dadoVelho', texto: `📅 dado velho (${dias} dias)` });
 
     // domínio novo
     const doms = new Set([...oferta.domsAnuncio.keys(), ...oferta.domsFinais.keys()]);
@@ -293,6 +368,7 @@ const Ofertas = (() => {
     dominiosFinais, dominioAnuncio, checkoutsDoFunil, plataformaCheckout,
     infoConta, urlBibliotecaPagina,
     agrupar, indiceBiblioteca, adsAtivos, alertas,
+    adsContas, adMaisAntigo, midia, ultimaChecagem,
   };
 })();
 
