@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Funil Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -348,35 +351,48 @@
     <!-- ========================================
          TAB: ANÁLISE
     ========================================= -->
-    <div class="tab-content" id="tab-analise" role="tabpanel" hidden>
+    <div class="tab-content an" id="tab-analise" role="tabpanel" hidden>
+
+      <header class="an-cab">
+        <h1 class="an-cab__titulo">Análise</h1>
+        <div class="an-cab__sub" id="an-sub"></div>
+      </header>
+
+      <!-- Indicadores do período -->
+      <section class="an-kpis" id="an-indicadores" aria-label="Indicadores"></section>
 
       <!-- Ofertas: funis agrupados pela mesma oferta -->
-      <div id="analise-ofertas"></div>
+      <section class="an-card an-card--ofertas" id="analise-ofertas" aria-label="Ofertas"></section>
 
-      <!-- Painel de inteligência do período -->
+      <!-- Domínios, contas, nichos, tops e VSLs -->
       <div id="analise-intel"></div>
 
-      <!-- Buscas compactas -->
-      <div class="analysis-block" style="padding:14px 18px">
-        <div style="font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:700;margin-bottom:12px">Buscas</div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px">
-          <div>
-            <div style="font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:600;margin-bottom:5px">🔍 Dom. Anúncio</div>
-            <input type="search" id="search-dom-anuncio" class="analysis-search" placeholder="Ex: healthofbrain" autocomplete="off" style="max-width:100%;padding:6px 10px;font-size:12px;margin-bottom:10px">
-            <div id="result-dom-anuncio" class="analysis-result"></div>
-          </div>
-          <div>
-            <div style="font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:600;margin-bottom:5px">🎯 Dom. Final</div>
-            <input type="search" id="search-dom-final" class="analysis-search" placeholder="Ex: mmemoryhealth" autocomplete="off" style="max-width:100%;padding:6px 10px;font-size:12px;margin-bottom:10px">
-            <div id="result-dom-final" class="analysis-result"></div>
-          </div>
-          <div>
-            <div style="font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:600;margin-bottom:5px">📦 Produto</div>
-            <input type="search" id="search-produto" class="analysis-search" placeholder="Ex: lean drops" autocomplete="off" style="max-width:100%;padding:6px 10px;font-size:12px;margin-bottom:10px">
-            <div id="result-produto" class="analysis-result"></div>
+      <!-- Buscas avançadas (recolhível) -->
+      <section class="an-card an-buscas">
+        <button type="button" class="an-buscas__toggle" id="an-buscas-toggle" aria-expanded="false" aria-controls="an-buscas-corpo">
+          <span class="an-bloco-titulo">Buscas avançadas</span>
+          <span class="an-buscas__seta" aria-hidden="true">▾</span>
+        </button>
+        <div class="an-buscas__corpo" id="an-buscas-corpo" hidden>
+          <div class="an-buscas__grade">
+            <div class="an-busca">
+              <label class="an-rotulo" for="search-dom-anuncio">Domínio do anúncio</label>
+              <input type="search" id="search-dom-anuncio" class="an-input" placeholder="Ex: healthofbrain" autocomplete="off">
+              <div id="result-dom-anuncio" class="an-busca__res"></div>
+            </div>
+            <div class="an-busca">
+              <label class="an-rotulo" for="search-dom-final">Domínio final</label>
+              <input type="search" id="search-dom-final" class="an-input" placeholder="Ex: mmemoryhealth" autocomplete="off">
+              <div id="result-dom-final" class="an-busca__res"></div>
+            </div>
+            <div class="an-busca">
+              <label class="an-rotulo" for="search-produto">Produto</label>
+              <input type="search" id="search-produto" class="an-input" placeholder="Ex: lean drops" autocomplete="off">
+              <div id="result-produto" class="an-busca__res"></div>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
     </div><!-- /tab-analise -->
 
@@ -738,6 +754,7 @@
   <script src="escalada.js"></script>
   <script src="tabela.js"></script>
   <script src="ofertas.js"></script>
+  <script src="graficos.js"></script>
   <script src="analise.js"></script>
   <script src="criativos.js"></script>
   <script src="main.js"></script>
