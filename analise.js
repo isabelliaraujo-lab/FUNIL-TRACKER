@@ -4,8 +4,15 @@
 
 const Analise = (() => {
 
-  let _getFunnels   = () => [];
-  let _domFinalSort = 'funis';
+  let _getFunnels     = () => [];
+  let _domAnuncioSort = 'funis';
+
+  // Ofertas: agrupadas uma vez por refresh(); cards abertos sobrevivem a re-render
+  let _grupoOfertas    = null;
+  const _ofertasAbertas = new Set();
+  let _pgOfertas  = 1;
+  let _perOfertas = 10;
+  let _pgContas   = 1;
 
   let _pgDomAnuncio = 1;
   let _pgDomFinal   = 1;
@@ -67,13 +74,15 @@ const Analise = (() => {
 
     // Re-renderizar a lista para refletir a tag de tendência imediatamente
     refreshDomAnuncioList(GlobalFilters.filter(_getFunnels()));
+    // Ofertas: só recalcula os números da biblioteca (grupos e cards abertos ficam)
+    renderOfertasLista();
   }
 
   // ── Helpers de domínio ────────────────────────────────────────────────
 
-  // Domínios finais sem checkout (Checkout.dominiosFinais)
+  // Domínios finais normalizados, sem checkout (Ofertas.dominiosFinais)
   function finalDomains(f) {
-    return Checkout.dominiosFinais(f);
+    return Ofertas.dominiosFinais(f);
   }
 
   // ── Helpers de performance ────────────────────────────────────────────
@@ -564,8 +573,10 @@ const Analise = (() => {
   // Tendência de ads ativos com base no último registro do histórico do domínio
   function trendTagHTML(dom, libCount) {
     if (libCount === '') return '';
+    return trendHistHTML(_dominiosBibliotecaCache?.[dom]?.historico || [], libCount);
+  }
 
-    const hist = _dominiosBibliotecaCache?.[dom]?.historico || [];
+  function trendHistHTML(hist, libCount) {
     if (hist.length < 2) {
       return `<span title="Primeiro registro de ads ativos para este domínio" style="font-size:9px;font-weight:700;padding:1px 6px;border-radius:10px;background:#00143a;color:#60a5fa;white-space:nowrap">🆕 Novo</span>`;
     }
@@ -579,6 +590,14 @@ const Analise = (() => {
       return `<span title="Caiu em relação ao registro anterior (${anterior})" style="font-size:9px;font-weight:700;padding:1px 6px;border-radius:10px;background:#2a0a0a;color:#ff4d4d;white-space:nowrap">📉 Caindo</span>`;
     }
     return `<span title="Igual ao registro anterior" style="font-size:9px;font-weight:700;padding:1px 6px;border-radius:10px;background:#1e1e1e;color:#9ca3af;white-space:nowrap">➡️ Estável</span>`;
+  }
+
+  // Tendência de uma soma (oferta): atual vs. soma dos `anterior`
+  function trendSomaHTML(atual, anterior) {
+    const base = 'font-size:9px;font-weight:700;padding:1px 6px;border-radius:10px;white-space:nowrap';
+    if (atual > anterior) return `<span title="Subiu: antes ${anterior}" style="${base};background:#002a1a;color:#00c47a">📈 Subindo</span>`;
+    if (atual < anterior) return `<span title="Caiu: antes ${anterior}" style="${base};background:#2a0a0a;color:#ff4d4d">📉 Caindo</span>`;
+    return `<span title="Igual ao registro anterior" style="${base};background:#1e1e1e;color:#9ca3af">➡️ Estável</span>`;
   }
 
   function historicoNoPeriodo(dom) {
@@ -601,7 +620,7 @@ const Analise = (() => {
     return { media: soma / filtrado.length, registros: filtrado.length };
   }
 
-  function intelDomFinalSortableHTML(funis) {
+  function intelDomAnuncioSortableHTML(funis) {
     const domMap = {};
     funis.forEach(f => {
       if (!f.domAnuncio) return;
@@ -615,7 +634,7 @@ const Analise = (() => {
     const counts = getAdsLibraryCounts();
     let items = Object.entries(domMap);
 
-    if (_domFinalSort === 'biblioteca') {
+    if (_domAnuncioSort === 'biblioteca') {
       items.sort((a, b) => {
         const ca = counts[a[0]] != null ? counts[a[0]] : -1;
         const cb = counts[b[0]] != null ? counts[b[0]] : -1;
@@ -624,7 +643,7 @@ const Analise = (() => {
         if (cb === -1) return -1;
         return cb - ca;
       });
-    } else if (_domFinalSort === 'pico') {
+    } else if (_domAnuncioSort === 'pico') {
       items.sort((a, b) => {
         const pa = picoNoPeriodo(a[0]);
         const pb = picoNoPeriodo(b[0]);
@@ -633,7 +652,7 @@ const Analise = (() => {
         if (pb == null) return -1;
         return pb - pa;
       });
-    } else if (_domFinalSort === 'media') {
+    } else if (_domAnuncioSort === 'media') {
       items.sort((a, b) => {
         const ma = mediaNoPeriodo(a[0]);
         const mb = mediaNoPeriodo(b[0]);
@@ -653,8 +672,8 @@ const Analise = (() => {
         `<span class="tag" style="font-size:10px;padding:1px 5px">${esc(p)}</span>`
       ).join('');
       const libCount = counts[dom] != null ? counts[dom] : '';
-      const pico  = _domFinalSort === 'pico'  ? picoNoPeriodo(dom)  : null;
-      const media = _domFinalSort === 'media' ? mediaNoPeriodo(dom) : null;
+      const pico  = _domAnuncioSort === 'pico'  ? picoNoPeriodo(dom)  : null;
+      const media = _domAnuncioSort === 'media' ? mediaNoPeriodo(dom) : null;
       const domLower = dom.toLowerCase().replace(/^www\./i, '');
       const fbLibUrl = `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&q=${encodeURIComponent(domLower)}&search_type=keyword_unordered`;
       const domUrl   = d.url || ('https://' + domLower);
@@ -667,6 +686,7 @@ const Analise = (() => {
             <span style="font-size:10px;color:var(--text-muted);flex-shrink:0">${d.count} funis</span>
           </div>
           ${prodTags ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:4px">${prodTags}</div>` : ''}
+          ${ofertaPillHTML(_grupoOfertas?.porDominioAnuncio.get(Dominio.chave(dom)))}
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
             <span style="font-size:10px;color:var(--text-muted);white-space:nowrap">Ads ativos:</span>
             <input type="number" min="0" class="dom-lib-input" data-dom="${esc(dom)}" value="${esc(String(libCount))}" placeholder="—" style="width:56px;padding:2px 5px;font-size:11px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text)">
@@ -902,6 +922,280 @@ const Analise = (() => {
     document.querySelectorAll('[data-vsl-url]').forEach(el => observer.observe(el));
   }
 
+  // ── Ofertas e Contas: helpers de exibição ────────────────────────────
+
+  const NICHO_OPTIONS = `<option value="">Todos os nichos</option>
+                  <option>WL</option><option>DB</option><option>MM</option>
+                  <option>ED</option><option>NR</option><option>DA</option>
+                  <option>PT</option><option>VL</option><option>TN</option>
+                  <option>PU</option><option>RJ</option><option>RE</option><option>PA</option><option>CP</option><option>LF</option>`;
+
+  const FASE2 = '<span class="oferta-fase2" title="disponível na Fase 2">—</span>';
+
+  function ofertaPillHTML(oferta) {
+    if (!oferta) return '';
+    return `<div style="margin-bottom:4px"><span class="analysis-item__pill oferta-pill" title="Oferta: ${esc(oferta.titulo)}">🧩 ${esc(oferta.titulo)}</span></div>`;
+  }
+
+  function seloContaHTML(c) {
+    if (c.status === 'suspeito') return '<span class="oferta-selo oferta-selo--alerta" title="ID fora do padrão (14 a 17 dígitos)">⚠ ID suspeito</span>';
+    if (c.status === 'semId')    return '<span class="oferta-selo">sem ID</span>';
+    return '';
+  }
+
+  function idContaHTML(c) {
+    if (!c.id) return seloContaHTML(c);
+    const lupa = c.status === 'ok'
+      ? ` <a href="${esc(Ofertas.urlBibliotecaPagina(c.id))}" target="_blank" rel="noopener" title="Ver anúncios ativos da página na Biblioteca" style="text-decoration:none">🔍</a>`
+      : '';
+    return `<code class="oferta-id">${esc(c.id)}</code>${lupa} ${seloContaHTML(c)}`;
+  }
+
+  function libDominioUrl(dom) {
+    return `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&q=${encodeURIComponent(dom)}&search_type=keyword_unordered`;
+  }
+
+  // ── BLOCO OFERTAS ─────────────────────────────────────────────────────
+
+  function renderOfertas() {
+    const el = document.getElementById('analise-ofertas');
+    if (!el) return;
+    if (!el.dataset.pronto) {
+      el.dataset.pronto = '1';
+      el.innerHTML = `
+        <div class="escalada-section">
+          <h3 class="escalada-section__title">🧩 Ofertas</h3>
+          <div class="oferta-toolbar">
+            <input type="search" id="oferta-busca" class="analysis-search" autocomplete="off"
+                   placeholder="Buscar domínio, conta, ID ou produto" style="max-width:280px;padding:6px 10px;font-size:12px;margin:0">
+            <select id="oferta-ordem" class="oferta-select">
+              <option value="ads">Ads ativos</option>
+              <option value="crescimento">Crescimento</option>
+              <option value="contas">Nº de contas</option>
+              <option value="recente">Cadastro mais recente</option>
+              <option value="antigo">1º cadastro mais antigo</option>
+            </select>
+            <select id="oferta-nicho" class="oferta-select">${NICHO_OPTIONS}</select>
+            <label class="oferta-check"><input type="checkbox" id="oferta-alertas"> só com alertas</label>
+          </div>
+          <div id="oferta-lista"></div>
+        </div>`;
+    }
+    renderOfertasLista();
+  }
+
+  // Ofertas visíveis: pelo menos um funil no período (GlobalFilters) e no nicho
+  function ofertasVisiveis() {
+    if (!_grupoOfertas) return [];
+    const busca  = (document.getElementById('oferta-busca')?.value || '').trim().toLowerCase();
+    const nicho  = document.getElementById('oferta-nicho')?.value || '';
+    const soAlerta = !!document.getElementById('oferta-alertas')?.checked;
+    const ordem  = document.getElementById('oferta-ordem')?.value || 'ads';
+    const idx    = Ofertas.indiceBiblioteca(_dominiosBibliotecaCache);
+    const hoje   = LinkAnuncio.hoje();
+    const noPeriodo = new Set(GlobalFilters.filter(_getFunnels()).map(f => f.id));
+
+    const lista = [];
+    _grupoOfertas.ofertas.forEach(o => {
+      const funisPeriodo = o.funis.filter(f => noPeriodo.has(f.id));
+      if (!funisPeriodo.length) return;
+      if (nicho && !funisPeriodo.some(f => f.nicho === nicho)) return;
+      if (busca) {
+        const hay = [
+          ...o.domsAnuncio.keys(), ...o.domsFinais.keys(), ...o.produtos, o.titulo,
+          ...[...o.contas.values()].flatMap(c => [c.nome, c.id]),
+        ].join(' ').toLowerCase();
+        if (!hay.includes(busca)) return;
+      }
+      const ads = Ofertas.adsAtivos(o, idx);
+      const alertas = Ofertas.alertas(o, idx, _grupoOfertas, hoje);
+      if (soAlerta && !alertas.length) return;
+      lista.push({ o, funisPeriodo, ads, alertas, idx });
+    });
+
+    const nulosNoFim = (a, b, fn) => {
+      const va = fn(a), vb = fn(b);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return vb - va;
+    };
+    const desempate = (a, b) => b.o.funis.length - a.o.funis.length || a.o.chave.localeCompare(b.o.chave);
+    lista.sort((a, b) => {
+      let r = 0;
+      if (ordem === 'ads')              r = nulosNoFim(a, b, x => x.ads.temDados ? x.ads.atual : null);
+      else if (ordem === 'crescimento') r = nulosNoFim(a, b, x => x.ads.crescimento);
+      else if (ordem === 'contas')      r = b.o.contas.size - a.o.contas.size;
+      else if (ordem === 'recente')     r = (b.o.ultimo || '').localeCompare(a.o.ultimo || '');
+      else if (ordem === 'antigo')      r = (a.o.primeiro || '9999').localeCompare(b.o.primeiro || '9999');
+      return r || desempate(a, b);
+    });
+    return lista;
+  }
+
+  function renderOfertasLista() {
+    const el = document.getElementById('oferta-lista');
+    if (!el) return;
+    const lista = ofertasVisiveis();
+    if (!lista.length) {
+      el.innerHTML = '<p class="analysis-no-results">Nenhuma oferta para os filtros atuais.</p>';
+      return;
+    }
+    const { items, page, totalPages, total } = Pagination.paginate(lista, _pgOfertas, _perOfertas);
+    _pgOfertas = page;
+    el.innerHTML = `<div class="oferta-lista">${items.map(ofertaCardHTML).join('')}</div>` +
+      Pagination.controlsHTML(page, totalPages, total, _perOfertas, 'ofertas');
+  }
+
+  function ofertaCardHTML({ o, funisPeriodo, ads, alertas, idx }) {
+    const aberta = _ofertasAbertas.has(o.chave);
+    const nichoTags = o.nichos.map(n =>
+      `<span class="tag tag-nicho nicho-${esc(n)}" style="font-size:10px;padding:1px 6px">${esc(n)}</span>`).join('');
+    const funisTxt = funisPeriodo.length < o.funis.length
+      ? `${o.funis.length} funis (${funisPeriodo.length} no período)`
+      : `${o.funis.length} funis`;
+    const contagens = [
+      `${o.contas.size} conta(s)`,
+      `${o.domsAnuncio.size} dom. anúncio`,
+      `${o.domsFinais.size} dom. finais`,
+      funisTxt,
+      `1º ${fmtData(o.primeiro)}`,
+      `último ${fmtData(o.ultimo)}`,
+    ].map(esc).join(' · ');
+    const plataformas = o.plataformas.length
+      ? `<span class="oferta-checkout" title="Plataformas de checkout (só informação)">🛒 ${esc(o.plataformas.join(', '))}</span>` : '';
+    const adsHtml = ads.temDados
+      ? `<strong>${ads.atual.toLocaleString('pt-BR')}</strong> ${trendSomaHTML(ads.atual, ads.anterior)}`
+      : '—';
+    const alertasHtml = alertas.map(a =>
+      `<span class="oferta-alerta oferta-alerta--${esc(a.tipo)}">${esc(a.texto)}</span>`).join('');
+
+    return `<div class="escalada-card oferta-card${aberta ? ' oferta-card--aberta' : ''}" data-oferta="${esc(o.chave)}">
+      <div class="oferta-card__head" data-oferta-toggle="${esc(o.chave)}">
+        <div class="oferta-card__titulo">
+          <span class="analysis-item__toggle">${aberta ? '▾' : '▸'}</span>
+          <span class="analysis-item__title">${esc(o.titulo)}</span>
+          ${nichoTags}
+        </div>
+        <div class="oferta-card__meta">${contagens} ${plataformas}</div>
+        <div class="oferta-card__ads">
+          <span>Ads ativos (domínios): ${adsHtml}</span>
+          <span>Ads ativos (contas): ${FASE2}</span>
+          <span>Ad mais antigo: ${FASE2}</span>
+          <span>Mídia: ${FASE2}</span>
+        </div>
+        ${alertasHtml ? `<div class="oferta-card__alertas">${alertasHtml}</div>` : ''}
+      </div>
+      ${aberta ? ofertaCorpoHTML(o, idx) : ''}
+    </div>`;
+  }
+
+  function ofertaCorpoHTML(o, idx) {
+    const contas = [...o.contas.values()].sort((a, b) => b.funis.length - a.funis.length);
+    const contasRows = contas.map(c => `<tr>
+        <td>${esc(c.nome)}</td>
+        <td>${idContaHTML(c)}</td>
+        <td>${c.funis.length}</td>
+        <td class="oferta-tabela__doms">${esc([...c.dominios].join(', ') || '—')}</td>
+        <td>${FASE2}</td><td>${FASE2}</td><td>${FASE2}</td>
+      </tr>`).join('');
+
+    const nomeConta = k => o.contas.get(k)?.nome || k;
+    const doms = [...o.domsAnuncio.values()].sort((a, b) => b.funis.length - a.funis.length);
+    const domsRows = doms.map(d => {
+      const e = idx.get(d.dom);
+      const chaveBib = e ? e.chave : d.bruto;
+      return `<tr>
+        <td><a href="${esc(d.url || 'https://' + d.dom)}" target="_blank" rel="noopener">${esc(d.dom)}</a></td>
+        <td>${e ? e.adsAtivos.toLocaleString('pt-BR') : '—'}</td>
+        <td>${e ? trendHistHTML(e.historico, e.adsAtivos) : ''}</td>
+        <td>${d.funis.length}</td>
+        <td class="oferta-tabela__doms">${esc([...d.contas].map(nomeConta).join(', '))}</td>
+        <td style="white-space:nowrap">
+          <a href="${esc(libDominioUrl(d.dom))}" target="_blank" rel="noopener" title="Buscar na Biblioteca de Anúncios" style="text-decoration:none">🔍</a>
+          <span style="cursor:pointer" data-hist-dom="${esc(chaveBib)}" title="Ver histórico de Ads ativos">📋</span>
+        </td>
+      </tr>`;
+    }).join('');
+
+    const finais = [...o.domsFinais.entries()].sort((a, b) => b[1] - a[1]);
+    const lista = itens => itens.length
+      ? `<ul class="oferta-lista-simples">${itens.join('')}</ul>`
+      : '<p class="analysis-no-results">—</p>';
+
+    return `<div class="oferta-card__corpo">
+      <div class="analysis-list__heading">Contas</div>
+      <div class="oferta-tabela-wrap"><table class="oferta-tabela">
+        <thead><tr><th>Nome</th><th>ID</th><th>Funis</th><th>Domínios usados</th><th>Ads ativos</th><th>Mais antigo</th><th>Mídia</th></tr></thead>
+        <tbody>${contasRows}</tbody>
+      </table></div>
+
+      <div class="analysis-list__heading">Domínios de anúncio</div>
+      ${doms.length ? `<div class="oferta-tabela-wrap"><table class="oferta-tabela">
+        <thead><tr><th>Domínio</th><th>Ads ativos</th><th>Tendência</th><th>Funis</th><th>Contas</th><th></th></tr></thead>
+        <tbody>${domsRows}</tbody>
+      </table></div>` : '<p class="analysis-no-results">Nenhum domínio de anúncio.</p>'}
+
+      <div class="analysis-list--two-col">
+        <div>
+          <div class="analysis-list__heading">Domínios finais</div>
+          ${lista(finais.map(([d, n]) => `<li>${esc(d)} <span class="oferta-muted">${n} funil(s)</span></li>`))}
+        </div>
+        <div>
+          <div class="analysis-list__heading">Checkouts</div>
+          ${lista(o.checkouts.map(u => `<li><a href="${esc(/^https?:\/\//i.test(u) ? u : 'https://' + u)}" target="_blank" rel="noopener" title="${esc(u)}">${esc(u)}</a></li>`))}
+        </div>
+      </div>
+
+      <div class="analysis-list__heading">Funis</div>
+      <div>${o.funis.map(funilRowHtml).join('')}</div>
+    </div>`;
+  }
+
+  // ── BLOCO CONTAS (grade do período) ───────────────────────────────────
+
+  function intelContasHTML(funis) {
+    const mapa = new Map();
+    funis.forEach(f => {
+      const c = Ofertas.infoConta(f);
+      if (!mapa.has(c.chave)) mapa.set(c.chave, { ...c, funis: 0, ultimaData: '', ofertas: new Map() });
+      const item = mapa.get(c.chave);
+      item.funis++;
+      if ((f.data || '') >= item.ultimaData) { item.ultimaData = f.data || ''; item.nome = c.nome; }
+      const o = _grupoOfertas?.porFunil.get(f.id);
+      if (o) item.ofertas.set(o.chave, o);
+    });
+
+    const todos = [...mapa.values()].sort((a, b) => b.funis - a.funis || a.nome.localeCompare(b.nome));
+    if (!todos.length) return '<p class="analysis-no-results">Nenhuma conta no período.</p>';
+
+    const { items, page, totalPages, total } = Pagination.paginate(todos, _pgContas, _ANALISE_PER);
+    _pgContas = page;
+
+    return items.map((c, i) => {
+      const pos = (page - 1) * _ANALISE_PER + i;
+      const pills = [...c.ofertas.values()].map(o =>
+        `<span class="analysis-item__pill oferta-pill" title="Oferta: ${esc(o.titulo)}">🧩 ${esc(o.titulo)}</span>`).join('');
+      return `<div class="rank-item" style="align-items:flex-start;gap:6px">
+        <span class="rank-pos ${pos < 3 ? 'top' : ''}">#${pos + 1}</span>
+        <div style="flex:1;min-width:0;overflow:hidden">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+            <span style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px" title="${esc(c.nome)}">${esc(c.nome)}</span>
+            <span style="font-size:10px;color:var(--text-muted);flex-shrink:0">${c.funis} funis</span>
+          </div>
+          <div style="font-size:10px;margin-bottom:4px">${idContaHTML(c)}</div>
+          ${pills ? `<div style="display:flex;flex-wrap:wrap;gap:3px;margin-bottom:4px">${pills}</div>` : ''}
+          <div style="font-size:10px;color:var(--text-muted)">Ads ativos: ${FASE2}</div>
+        </div>
+      </div>`;
+    }).join('') + Pagination.controlsHTML(page, totalPages, total, _ANALISE_PER, 'contas');
+  }
+
+  function refreshContasList() {
+    const el = document.getElementById('analise-contas-list');
+    if (el) el.innerHTML = intelContasHTML(GlobalFilters.filter(_getFunnels()));
+  }
+
   // ── Atualiza apenas a lista do BLOCO 2 ───────────────────────────────
 
   function refreshDomAnuncioList(allFunis) {
@@ -909,7 +1203,7 @@ const Analise = (() => {
     if (!listEl) return;
     const nichoFiltro = document.getElementById('analise-dom-nicho')?.value || '';
     const funisFiltrados = nichoFiltro ? allFunis.filter(f => f.nicho === nichoFiltro) : allFunis;
-    listEl.innerHTML = intelDomFinalSortableHTML(funisFiltrados);
+    listEl.innerHTML = intelDomAnuncioSortableHTML(funisFiltrados);
   }
 
   // ── Atualiza apenas a lista do BLOCO 5 ───────────────────────────────
@@ -927,40 +1221,40 @@ const Analise = (() => {
     const el = document.getElementById('analise-intel');
     if (!el) return;
     const funis = GlobalFilters.filter(_getFunnels());
-    const sortCls = v => `btn btn-sm ${_domFinalSort === v ? 'btn-primary' : 'btn-secondary'}`;
+    const sortCls = v => `btn btn-sm ${_domAnuncioSort === v ? 'btn-primary' : 'btn-secondary'}`;
 
     el.innerHTML = `
       <div class="escalada-section">
         <h3 class="escalada-section__title">🧠 Inteligência do período</h3>
         <div class="escalada-grid">
           <div class="escalada-card">
-            <div class="escalada-card__title">Nichos em volume</div>
-            ${intelNichosHTML(funis)}
-          </div>
-          <div class="escalada-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;flex-wrap:wrap">
               <span class="escalada-card__title" style="margin-bottom:0">Domínios do anúncio</span>
               <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
-                <button class="${sortCls('funis')}" data-sort-dom-final="funis" style="font-size:10px;padding:2px 8px">Por funis</button>
-                <button class="${sortCls('biblioteca')}" data-sort-dom-final="biblioteca" style="font-size:10px;padding:2px 8px">Por biblioteca</button>
-                <button class="${sortCls('pico')}" data-sort-dom-final="pico" style="font-size:10px;padding:2px 8px">Pico no período</button>
-                <button class="${sortCls('media')}" data-sort-dom-final="media" style="font-size:10px;padding:2px 8px">Média no período</button>
+                <button class="${sortCls('funis')}" data-sort-dom-anuncio="funis" style="font-size:10px;padding:2px 8px">Por funis</button>
+                <button class="${sortCls('biblioteca')}" data-sort-dom-anuncio="biblioteca" style="font-size:10px;padding:2px 8px">Por biblioteca</button>
+                <button class="${sortCls('pico')}" data-sort-dom-anuncio="pico" style="font-size:10px;padding:2px 8px">Pico no período</button>
+                <button class="${sortCls('media')}" data-sort-dom-anuncio="media" style="font-size:10px;padding:2px 8px">Média no período</button>
                 <select id="analise-dom-nicho" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:11px;padding:4px 8px;cursor:pointer;margin-left:4px">
-                  <option value="">Todos os nichos</option>
-                  <option>WL</option><option>DB</option><option>MM</option>
-                  <option>ED</option><option>NR</option><option>DA</option>
-                  <option>PT</option><option>VL</option><option>TN</option>
-                  <option>PU</option><option>RJ</option><option>RE</option><option>PA</option><option>CP</option><option>LF</option>
+                  ${NICHO_OPTIONS}
                 </select>
               </div>
             </div>
-            <div id="analise-dom-anuncio-list">${intelDomFinalSortableHTML(funis)}</div>
+            <div id="analise-dom-anuncio-list">${intelDomAnuncioSortableHTML(funis)}</div>
+          </div>
+          <div class="escalada-card">
+            <div class="escalada-card__title">Contas</div>
+            <div id="analise-contas-list">${intelContasHTML(funis)}</div>
+          </div>
+          <div class="escalada-card">
+            <div class="escalada-card__title">Nichos em volume</div>
+            ${intelNichosHTML(funis)}
           </div>
           <div class="escalada-card">
             <div class="escalada-card__title">Top 3 produtos por nicho</div>
             ${top3ProdutosPorNichoHTML(funis)}
           </div>
-          <div class="escalada-card">
+          <div class="escalada-card" style="grid-column:span 2">
             <div class="escalada-card__title">Top 3 ads por views por nicho</div>
             ${top3ViewsPorNichoHTML(funis)}
           </div>
@@ -984,6 +1278,8 @@ const Analise = (() => {
   // ── Re-executa todas as buscas ativas ─────────────────────────────────
 
   function refresh() {
+    _grupoOfertas = Ofertas.agrupar(_getFunnels());
+    renderOfertas();
     renderIntel();
     initVslFrames();
     searchDomAnuncio();
@@ -1027,8 +1323,52 @@ const Analise = (() => {
         else if (action === 'next')  _pgDomFinal++;
         else if (action === 'last')  _pgDomFinal = 9999;
         searchDomFinal();
+      } else if (section === 'ofertas') {
+        if      (action === 'first') _pgOfertas = 1;
+        else if (action === 'prev')  _pgOfertas = Math.max(1, _pgOfertas - 1);
+        else if (action === 'next')  _pgOfertas++;
+        else if (action === 'last')  _pgOfertas = 9999;
+        renderOfertasLista();
+      } else if (section === 'contas') {
+        if      (action === 'first') _pgContas = 1;
+        else if (action === 'prev')  _pgContas = Math.max(1, _pgContas - 1);
+        else if (action === 'next')  _pgContas++;
+        else if (action === 'last')  _pgContas = 9999;
+        refreshContasList();
       }
     });
+
+    // Bloco Ofertas
+    const ofertasEl = document.getElementById('analise-ofertas');
+    if (ofertasEl) {
+      ofertasEl.addEventListener('input', e => {
+        if (e.target.id !== 'oferta-busca') return;
+        _pgOfertas = 1;
+        renderOfertasLista();
+      });
+      ofertasEl.addEventListener('change', e => {
+        if (e.target.matches('.pg-per-page[data-pg-section="ofertas"]')) {
+          _perOfertas = parseInt(e.target.value, 10) || 10;
+          _pgOfertas = 1;
+          renderOfertasLista();
+          return;
+        }
+        if (['oferta-ordem', 'oferta-nicho', 'oferta-alertas'].includes(e.target.id)) {
+          _pgOfertas = 1;
+          renderOfertasLista();
+        }
+      });
+      ofertasEl.addEventListener('click', e => {
+        const hist = e.target.closest('[data-hist-dom]');
+        if (hist) { abrirHistoricoDominio(hist.dataset.histDom); return; }
+        if (e.target.closest('.oferta-card__corpo')) { onAnaliseClick(e); return; }
+        const head = e.target.closest('[data-oferta-toggle]');
+        if (!head || e.target.closest('a, button, input, select')) return;
+        const k = head.dataset.ofertaToggle;
+        if (_ofertasAbertas.has(k)) _ofertasAbertas.delete(k); else _ofertasAbertas.add(k);
+        renderOfertasLista();
+      });
+    }
 
     const intelEl = document.getElementById('analise-intel');
     intelEl.addEventListener('click', e => {
@@ -1043,11 +1383,11 @@ const Analise = (() => {
         return;
       }
 
-      const sortBtn = e.target.closest('[data-sort-dom-final]');
+      const sortBtn = e.target.closest('[data-sort-dom-anuncio]');
       if (!sortBtn) return;
-      _domFinalSort = sortBtn.dataset.sortDomFinal;
-      intelEl.querySelectorAll('[data-sort-dom-final]').forEach(btn => {
-        btn.className = `btn btn-sm ${btn.dataset.sortDomFinal === _domFinalSort ? 'btn-primary' : 'btn-secondary'}`;
+      _domAnuncioSort = sortBtn.dataset.sortDomAnuncio;
+      intelEl.querySelectorAll('[data-sort-dom-anuncio]').forEach(btn => {
+        btn.className = `btn btn-sm ${btn.dataset.sortDomAnuncio === _domAnuncioSort ? 'btn-primary' : 'btn-secondary'}`;
       });
       refreshDomAnuncioList(GlobalFilters.filter(_getFunnels()));
     });
