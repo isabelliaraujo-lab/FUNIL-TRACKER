@@ -538,3 +538,40 @@ const LinkAnuncio = (() => {
 })();
 
 window.LinkAnuncio = LinkAnuncio;
+
+/* ============================================================
+   Dominio — chave normalizada de um domínio, a partir de um
+   domínio solto ("Site.com") ou de uma URL completa
+   ("https://www.site.com/x?y"). Use sempre este módulo para
+   comparar domínios (ofertas, biblioteca de anúncios).
+   ============================================================ */
+
+const Dominio = (() => {
+
+  const _cache = new Map();
+
+  function _calcular(s) {
+    return String(s).trim().toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')   // protocolo
+      .replace(/^\/\//, '')                      // //site.com
+      .replace(/^(?:www\.|m\.)+/, '')             // www. / m.
+      .replace(/[\/?#].*$/, '')                  // caminho, query, âncora
+      .replace(/^[^@]*@/, '')                     // usuário:senha@
+      .replace(/:\d*$/, '')                       // porta
+      .replace(/\.+$/, '');                       // ponto final
+  }
+
+  function chave(s) {
+    if (s == null) return '';
+    const str = String(s);
+    if (_cache.has(str)) return _cache.get(str);
+    const k = _calcular(str);
+    if (_cache.size > 5000) _cache.clear();
+    _cache.set(str, k);
+    return k;
+  }
+
+  return { chave };
+})();
+
+window.Dominio = Dominio;
