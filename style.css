@@ -445,6 +445,7 @@ option { background: var(--surface2); color: var(--text); }
 }
 
 .preview-field.missing { opacity: .55; }
+.preview-field--wide { grid-column: 1 / -1; }
 
 .preview-field__label {
   font-size:      10px;

@@ -272,7 +272,11 @@ const Parser = (() => {
       .map(u => u.replace(/_+$/, '').trim());
     if (vslUrls.length) urlVsl = vslUrls.join('\n');
 
-    const finalUrls  = finalLines.map(extractUrl).filter(Boolean);
+    // Links de checkout vão para `checkout` e nunca contam como URL final
+    const todasFinais   = finalLines.map(extractUrl).filter(Boolean);
+    const checkoutUrls  = [...new Set(todasFinais.filter(Checkout.ehCheckout))];
+    const finalUrls     = todasFinais.filter(u => !Checkout.ehCheckout(u));
+    const checkout      = checkoutUrls.join('\n');
 
     if (finalUrls.length === 1) {
       domFinalFull = finalUrls[0];
@@ -294,7 +298,7 @@ const Parser = (() => {
     const urlPoster  = posterLine ? extractUrl(posterLine) : null;
 
     const result = { adId, data, conta, nicho, produto, urlAnuncio, urlAnuncioFull, views, famoso,
-             domAnuncio, domAnuncioFull, domFinal, domFinalFull, split, obs, gasto, conversao, moeda, urlVsl,
+             domAnuncio, domAnuncioFull, domFinal, domFinalFull, checkout, split, obs, gasto, conversao, moeda, urlVsl,
              gasto7d: null, conversao7d: null, gasto14d: null, conversao14d: null, urlPoster };
 
     // FORMATO B — sobrescreve apenas domAnuncio e domAnuncioFull
@@ -319,6 +323,7 @@ const Parser = (() => {
     { key: 'domAnuncioFull', label: 'URL Dom. Anúncio',  truncate: 50 },
     { key: 'domFinal',       label: 'Dom. Final' },
     { key: 'domFinalFull',   label: 'URL Final',         truncate: 60 },
+    { key: 'checkout',       label: 'Checkout',          textarea: 'preview-checkout' },
     { key: 'split',          label: 'Split',             fmt: v => v ? 'Sim' : 'Não' },
     { key: 'urlVsl',         label: 'URL VSL',           truncate: 60 },
   ];
@@ -326,6 +331,13 @@ const Parser = (() => {
   function buildPreviewHTML(data) {
     return PREVIEW_FIELDS.map(f => {
       const raw     = data[f.key];
+      if (f.textarea) {
+        return `<div class="preview-field preview-field--wide${raw ? ' found' : ''}">
+        <label class="preview-field__label" for="${f.textarea}" style="display:block">${f.label} <span class="field-hint">(uma URL por linha)</span></label>
+        <textarea id="${f.textarea}" rows="2" spellcheck="false" style="width:100%;font-family:monospace;font-size:11px"
+                  placeholder="(nenhum)">${Storage.escHtml(raw || '')}</textarea>
+      </div>`;
+      }
       const isEmpty = raw === null || raw === undefined || raw === '' || raw === false;
       let display   = isEmpty
         ? '(não encontrado)'

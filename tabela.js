@@ -198,9 +198,7 @@ const Tabela = (() => {
 
     const uniqueDoms = new Set();
     funnels.forEach(f => {
-      if (!f.domFinal) return;
-      (isSplit(f) ? f.domFinal.split('\n') : [f.domFinal])
-        .forEach(d => uniqueDoms.add(d.trim()));
+      Checkout.dominiosFinais(f).forEach(d => uniqueDoms.add(d));
     });
 
     const repeated     = Object.values(domCounts).filter(n => n > 1).length;
@@ -272,7 +270,7 @@ const Tabela = (() => {
 
     if (f.search) {
       const hay = [row.conta, row.nicho, row.produto, row.urlAnuncio,
-                   row.domAnuncio, row.domFinal, row.obs]
+                   row.domAnuncio, ...Checkout.dominiosFinais(row), row.obs]
         .filter(Boolean).join(' ').toLowerCase();
       if (!hay.includes(f.search) && !matchLinkAnuncio(row, f.search)) return false;
     }
@@ -458,6 +456,7 @@ const Tabela = (() => {
     set('e-domAnuncioFull', f.domAnuncioFull || '');
     set('e-domFinal',     f.domFinal     || '');
     set('e-domFinalFull', f.domFinalFull || '');
+    set('e-checkout',     f.checkout     || '');
     set('e-urlVsl',       f.urlVsl      || '');
     set('e-split',        isSplit(f) ? 'true' : 'false');
     set('e-obs',          f.obs          || '');
@@ -772,6 +771,7 @@ const Tabela = (() => {
         domAnuncioFull: val('e-domAnuncioFull') || (domAnuncio ? 'https://' + domAnuncio.toLowerCase() : ''),
         domFinal,
         domFinalFull,
+        checkout:       val('e-checkout').split('\n').map(l => l.trim()).filter(Boolean).join('\n'),
         urlVsl:         val('e-urlVsl') || null,
         split:          splitVal,
         obs:            val('e-obs'),

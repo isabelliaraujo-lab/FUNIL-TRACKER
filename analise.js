@@ -71,11 +71,9 @@ const Analise = (() => {
 
   // ── Helpers de domínio ────────────────────────────────────────────────
 
+  // Domínios finais sem checkout (Checkout.dominiosFinais)
   function finalDomains(f) {
-    if (!f.domFinal) return [];
-    return (f.split === true || f.split === 'true')
-      ? f.domFinal.split('\n').map(d => d.trim()).filter(Boolean)
-      : [f.domFinal.trim()];
+    return Checkout.dominiosFinais(f);
   }
 
   // ── Helpers de performance ────────────────────────────────────────────
@@ -197,6 +195,7 @@ const Analise = (() => {
     const urlA  = f.urlAnuncioFull || f.urlAnuncio || '';
     const urlDA = f.domAnuncioFull || '';
     const urlF  = (f.domFinalFull || '').split('\n')[0] || '';
+    const urlsCheckout = String(f.checkout || '').split('\n').map(l => l.trim()).filter(Boolean);
 
     document.getElementById('mfd-titulo').textContent = f.conta || '—';
     document.getElementById('mfd-conteudo').innerHTML = `
@@ -244,6 +243,12 @@ const Analise = (() => {
         <div class="mfd-campo mfd-campo--full">
           <span class="mfd-label">URL final</span>
           ${urlF ? `<a class="mfd-link" href="${esc(urlF)}" target="_blank" rel="noopener">${esc(urlF)}</a>` : '<span class="mfd-valor">—</span>'}
+        </div>
+        <div class="mfd-campo mfd-campo--full">
+          <span class="mfd-label">Checkout</span>
+          ${urlsCheckout.length
+            ? urlsCheckout.map(u => `<a class="mfd-link" href="${esc(u)}" target="_blank" rel="noopener" style="display:block">${esc(u)}</a>`).join('')
+            : '<span class="mfd-valor">—</span>'}
         </div>
         <div class="mfd-campo">
           <span class="mfd-label">Gasto</span>
@@ -422,7 +427,7 @@ const Analise = (() => {
     if (!q) { el.innerHTML = ''; return; }
 
     const matched = GlobalFilters.filter(_getFunnels()).filter(
-      f => (f.domFinal || '').toUpperCase().includes(q)
+      f => finalDomains(f).some(d => d.toUpperCase().includes(q))
     );
 
     if (!matched.length) {
