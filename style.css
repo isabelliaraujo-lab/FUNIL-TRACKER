@@ -2153,3 +2153,26 @@ button.an-lin__nome:hover { color: var(--an-destaque); }
   .an-lin__dir { width: 100%; justify-content: flex-end; }
   .an-kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
+
+/* Domínio compartilhado (não agrupa ofertas) e "Por que estão juntas?" */
+.an-selo-comp {
+  display: inline-flex; align-items: center; flex-shrink: 0; font-size: 10px; font-weight: 600; letter-spacing: .02em;
+  padding: 1px 7px; border-radius: 999px; color: #a8a8b0; background: #26262b; border: 1px solid #34343a; cursor: help;
+}
+.an-chip--comp { color: #9a9aa2; border-style: dashed; }
+.an-det-dom-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.an-det-acoes { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
+.an-det-acoes .an-link { padding-top: 0; }
+.an-link--discreto { color: var(--an-texto-2); font-weight: 500; }
+.an-link--discreto:hover { color: var(--an-texto); }
+.an-det-lig { margin-top: 14px; background: var(--an-sup-in); border: 1px solid var(--an-borda); border-radius: 14px; padding: 14px; }
+.an-det-lig .an-mini { margin: 0 0 10px; }
+.an-lig-blocos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; }
+.an-lig__dom { font-size: 12px; margin-bottom: 4px; }
+.an-lig__lista { list-style: none; margin: 0; padding: 0 0 0 10px; border-left: 2px solid var(--an-borda); display: flex; flex-direction: column; gap: 3px; }
+.an-lig__lista li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.an-lig__funil { background: none; border: 0; padding: 0; color: #cfcfd4; font: inherit; cursor: pointer; text-align: left; }
+.an-lig__funil:hover { color: var(--an-destaque); text-decoration: underline; }
+.an-lig__seta { color: var(--an-texto-2); }
+.an-pill-oferta[data-buscar-oferta] { flex-shrink: 0; }
+.an-lin__topo .an-selo-comp { flex-shrink: 0; }

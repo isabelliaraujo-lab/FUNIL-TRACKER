@@ -17,6 +17,7 @@ const Analise = (() => {
   let _grupoOfertas    = null;
   const _ofertasAbertas = new Set();
   const _ofertasFunisAbertos = new Set();
+  const _ofertasLigacoesAbertas = new Set();
   let _ofertaOrdem = 'ads';          // ads | crescimento | contas | recente | ad-antigo | antigo
   let _ofertaSeg   = 'todas';        // todas | sobe | cai | alertas
   let _pgOfertas  = 1;
@@ -103,14 +104,24 @@ const Analise = (() => {
   // Compara ignorando espaços, hífens e caixa; mostra a grafia mais
   // frequente. Genéricos contam como produto desconhecido (só na tela).
 
-  const PRODUTOS_GENERICOS = ['INFO'];
+  // Mesma comparação do agrupamento (Ofertas.chaveProduto / produtoValido)
+  const chaveProduto  = p => Ofertas.chaveProduto(p);
+  const produtoValido = p => Ofertas.produtoValido(p);
 
-  const chaveProduto = p => String(p ?? '').toUpperCase().replace(/[\s\-_]+/g, '');
+  // ── Domínio compartilhado (não agrupa ofertas) ────────────────────────
 
-  function produtoValido(p) {
-    if (Storage.isProdutoDesconhecido(p)) return false;
-    const k = chaveProduto(p);
-    return !!k && !PRODUTOS_GENERICOS.some(g => chaveProduto(g) === k);
+  const infoCompartilhado = dom => _grupoOfertas?.compartilhados?.get(Dominio.chave(dom)) || null;
+
+  function textoCompartilhado(c) {
+    const n = c.produtos.length;
+    const prods = n ? `usado por ${n} ${n === 1 ? 'produto' : 'produtos'}: ${c.produtos.join(', ')}` : 'sem produto identificado';
+    return `${prods}; não agrupa ofertas (${c.motivos.join(', ')})${c.soLimite && Ofertas.LIGAR_MESMO_PRODUTO ? '. Só liga funis do mesmo produto e nicho' : ''}`;
+  }
+
+  function seloCompartilhado(dom) {
+    const c = infoCompartilhado(dom);
+    if (!c) return '';
+    return `<span class="an-selo-comp" title="${esc(textoCompartilhado(c))}">compartilhado</span>`;
   }
 
   let _grafias = new Map();   // chave → grafia mais frequente
@@ -1262,7 +1273,7 @@ const Analise = (() => {
       const z = zerado(e);
       const v = e ? variacaoDe([e], serieReg(e)) : null;
       return `<li class="an-det-item${z ? ' is-zerado' : ''}">
-        <div class="an-det-item__nome"><span class="an-ellipsis an-det-dom" title="${esc(d.dom)}">${esc(d.dom)}</span>
+        <div class="an-det-item__nome"><span class="an-det-dom-wrap"><span class="an-ellipsis an-det-dom" title="${esc(d.dom)}">${esc(d.dom)}</span>${seloCompartilhado(d.dom)}</span>
           <span class="an-det-item__dir"><strong class="an-num">${e ? fmtNum(e.adsAtivos) : '—'}</strong>${variacaoHTML(v)}
           ${iconLink('busca', 'Buscar na Biblioteca de Anúncios', libDominioUrl(d.dom))}
           ${iconBtn('historico', 'Ver histórico de ads ativos', `data-hist-dom="${esc(e ? e.chave : d.bruto)}"`)}</span></div>
@@ -1272,9 +1283,15 @@ const Analise = (() => {
     }).join('') : '<li class="an-muted">Nenhum domínio de anúncio.</li>';
 
     const finais = [...o.domsFinais.entries()].sort((a, b) => b[1] - a[1]);
-    const chipsDestino = finais.map(([d, n]) => `<span class="an-chip" title="${n} funil(s)">${esc(d)}</span>`).join('') +
+    const chipsDestino = finais.map(([d, n]) => {
+      const c = infoCompartilhado(d);
+      return c
+        ? `<span class="an-chip an-chip--comp" title="${esc(`${n} funil(s) · compartilhado: ${textoCompartilhado(c)}`)}">${esc(d)}</span>`
+        : `<span class="an-chip" title="${n} funil(s)">${esc(d)}</span>`;
+    }).join('') +
       o.checkouts.map(u => `<a class="an-chip an-chip--checkout" href="${esc(/^https?:\/\//i.test(u) ? u : 'https://' + u)}" target="_blank" rel="noopener" title="${esc(u)}">${esc(Dominio.chave(u) || u)}</a>`).join('');
     const funisAbertos = _ofertasFunisAbertos.has(o.chave);
+    const ligAbertas = _ofertasLigacoesAbertas.has(o.chave);
 
     const plural = (n, um, varios) => `${fmtNum(n)} ${n === 1 ? um : varios}`;
     const produtosCard = prods.length >= 2 ? `<div class="an-det-card">
@@ -1303,10 +1320,14 @@ const Analise = (() => {
           <div class="an-det-card">
             <div class="an-rotulo an-rotulo--bloco">Destino e checkout</div>
             <div class="an-chips">${chipsDestino || '<span class="an-muted">—</span>'}</div>
-            <button type="button" class="an-link" data-oferta-funis="${esc(o.chave)}" aria-expanded="${funisAbertos}">${o.funis.length} ${o.funis.length === 1 ? 'funil' : 'funis'} →</button>
+            <div class="an-det-acoes">
+              <button type="button" class="an-link" data-oferta-funis="${esc(o.chave)}" aria-expanded="${funisAbertos}">${o.funis.length} ${o.funis.length === 1 ? 'funil' : 'funis'} →</button>
+              ${o.funis.length > 1 ? `<button type="button" class="an-link an-link--discreto" data-oferta-ligacoes="${esc(o.chave)}" aria-expanded="${ligAbertas}">Por que estão juntas?</button>` : ''}
+            </div>
           </div>
         </div>
       </div>
+      ${ligAbertas ? ligacoesHTML(o) : ''}
       ${funisAbertos ? `<div class="an-det-funis">${o.funis.map(funilRowHtml).join('')}</div>` : ''}
     </div>`;
   }
@@ -1314,6 +1335,17 @@ const Analise = (() => {
   function libDominioUrl(dom) {
     const d = String(dom || '').toLowerCase().replace(/^www\./i, '');
     return `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&q=${encodeURIComponent(d)}&search_type=keyword_unordered`;
+  }
+
+  // Filtra a lista de Ofertas pelo domínio e rola até ela
+  function buscarOfertasPorDominio(dom) {
+    _ofertaSeg = 'todas';
+    const busca = document.getElementById('oferta-busca'); if (busca) busca.value = dom;
+    const nicho = document.getElementById('oferta-nicho'); if (nicho) nicho.value = '';
+    _pgOfertas = 1;
+    renderOfertasLista();
+    renderIndicadores();
+    document.getElementById('analise-ofertas')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   // Leva até a oferta: limpa filtros locais que a escondem, acha a página, abre e destaca
@@ -1336,6 +1368,35 @@ const Analise = (() => {
     item.scrollIntoView({ behavior: 'smooth', block: 'start' });
     item.classList.add('is-destaque');
     setTimeout(() => item.classList.remove('is-destaque'), 1500);
+  }
+
+  // "Por que estão juntas?": ligações funil A ↔ funil B, agrupadas por domínio
+  function ligacoesHTML(o) {
+    const lig = o.ligacoes || [];
+    const rotulo = f => [f.conta ? Ofertas.infoConta(f).nome : '(sem conta)', produtoValido(f.produto) ? nomeProduto(f.produto) : null, f.nicho || null, fmtData(f.data)]
+      .filter(Boolean).join(' · ');
+    const funil = f => `<button type="button" class="an-lig__funil" onclick="abrirDetalhe('${esc(f.id)}')" title="Ver detalhes do funil">${esc(rotulo(f))}</button>`;
+    if (!lig.length) return `<div class="an-det-lig"><p class="an-muted">Sem ligações: a oferta tem um funil só, ou só domínios compartilhados.</p></div>`;
+    const porDom = new Map();
+    lig.forEach(l => { if (!porDom.has(l.dominio)) porDom.set(l.dominio, []); porDom.get(l.dominio).push(l); });
+    const blocos = [...porDom.entries()].sort((a, b) => b[1].length - a[1].length).map(([dom, ls]) => `
+      <li class="an-lig">
+        <div class="an-lig__dom">via <strong>${esc(dom)}</strong>${ls[0].mesmoProduto ? ` ${seloCompartilhado(dom)} <span class="an-muted">só funis do mesmo produto e nicho ·</span>` : ''} <span class="an-muted">${ls.length} ${ls.length === 1 ? 'ligação' : 'ligações'}</span></div>
+        <ul class="an-lig__lista">${ls.map(l => `<li>${funil(l.a)}<span class="an-lig__seta" aria-label="ligado a">↔</span>${funil(l.b)}</li>`).join('')}</ul>
+      </li>`).join('');
+    return `<div class="an-det-lig">
+      <div class="an-rotulo an-rotulo--bloco">Por que estão juntas? · ${lig.length} ${lig.length === 1 ? 'ligação' : 'ligações'} por ${porDom.size} ${porDom.size === 1 ? 'domínio' : 'domínios'}</div>
+      <p class="an-mini">Dois funis ficam na mesma oferta quando têm o mesmo domínio exclusivo (de anúncio ou final). Domínio compartilhado não junta produtos diferentes: só liga funis do mesmo produto e nicho (redes, sites genéricos e valores inválidos não ligam nada).</p>
+      <ul class="an-lig-blocos">${blocos}</ul>
+    </div>`;
+  }
+
+  // Domínio em mais de uma oferta: "N ofertas" (filtra a lista de Ofertas pelo domínio)
+  function pillOfertasDominioHTML(dom) {
+    const lista = _grupoOfertas?.ofertasPorDominioAnuncio?.get(Dominio.chave(dom)) || [];
+    if (lista.length <= 1) return pillOfertaHTML(lista[0]);
+    const nomes = lista.map(nomeOferta).join(', ');
+    return `<button type="button" class="an-pill-oferta" data-buscar-oferta="${esc(Dominio.chave(dom))}" title="Ver as ${lista.length} ofertas com este domínio: ${esc(nomes)}"><span class="an-ellipsis">${lista.length} ofertas</span>${icon('seta', 11)}</button>`;
   }
 
   function pillOfertaHTML(oferta) {
@@ -1480,7 +1541,8 @@ const Analise = (() => {
           <div class="an-lin__main">
             <div class="an-lin__topo">
               <button type="button" class="an-lin__nome" data-funis-dom="${esc(dom)}" title="${esc(dom)}">${esc(dom)}</button>
-              ${pillOfertaHTML(_grupoOfertas?.porDominioAnuncio.get(Dominio.chave(dom)))}
+              ${seloCompartilhado(dom)}
+              ${pillOfertasDominioHTML(dom)}
             </div>
             ${(() => { const p = produtosDetalhe(d.funis); return p.length ? `<div class="an-chips an-chips--linha">${produtosTagsHTML(p)}</div>` : ''; })()}
             <div class="an-lin__sub">
@@ -1993,6 +2055,13 @@ const Analise = (() => {
         }
         const hist = e.target.closest('[data-hist-dom]');
         if (hist) { abrirHistoricoDominio(hist.dataset.histDom); return; }
+        const ligBtn = e.target.closest('[data-oferta-ligacoes]');
+        if (ligBtn) {
+          const k = ligBtn.dataset.ofertaLigacoes;
+          if (_ofertasLigacoesAbertas.has(k)) _ofertasLigacoesAbertas.delete(k); else _ofertasLigacoesAbertas.add(k);
+          renderOfertasLista();
+          return;
+        }
         const funisBtn = e.target.closest('[data-oferta-funis]');
         if (funisBtn) {
           const k = funisBtn.dataset.ofertaFunis;
@@ -2023,6 +2092,8 @@ const Analise = (() => {
 
       const ir = t.closest('[data-ir-oferta]');
       if (ir) { irParaOferta(ir.dataset.irOferta); return; }
+      const buscar = t.closest('[data-buscar-oferta]');
+      if (buscar) { buscarOfertasPorDominio(buscar.dataset.buscarOferta); return; }
       const nomeDom = t.closest('[data-funis-dom]');
       if (nomeDom) { abrirFunisDodominio(nomeDom.dataset.funisDom); return; }
 

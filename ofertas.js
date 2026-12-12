@@ -4,7 +4,10 @@
 
    Oferta = componente conexo sobre TODOS os funis: dois funis ficam
    na mesma oferta se têm o mesmo domínio de anúncio normalizado ou
-   algum domínio final em comum (transitivo). Checkout nunca liga.
+   algum domínio final em comum (transitivo), desde que o domínio seja
+   EXCLUSIVO. Domínio COMPARTILHADO (muitos produtos/nichos, rede,
+   inválido, ignorado ou checkout) não liga, mas continua aparecendo
+   nas ofertas onde está.
    ============================================================ */
 
 const Ofertas = (() => {
@@ -12,6 +15,36 @@ const Ofertas = (() => {
   // Domínios genéricos que não devem ligar ofertas (ex.: encurtadores,
   // hospedagens compartilhadas). Use a forma normalizada: "site.com".
   const DOMINIOS_IGNORADOS = [];
+
+  // Redes, encurtadores e sites genéricos: nunca ligam ofertas. Lista
+  // editável; vale o domínio e seus subdomínios (l.facebook.com).
+  const DOMINIOS_GENERICOS = [
+    'facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'l.instagram.com',
+    'linktr.ee', 'bit.ly', 'tinyurl.com', 'wa.me',
+    'amazon.com', 'google.com', 'youtube.com',
+  ];
+
+  // Domínio usado por >= LIMITE_PRODUTOS produtos distintos ou por
+  // >= LIMITE_NICHOS nichos distintos vira compartilhado.
+  const LIMITE_PRODUTOS = 3;
+  const LIMITE_NICHOS   = 2;
+
+  // Domínio compartilhado só pelos limites acima ainda liga funis do
+  // MESMO produto e nicho (não liga produtos diferentes). Sem isso, um
+  // domínio que também aparece com outros produtos parte a oferta
+  // legítima em funis soltos. Redes, inválidos, ignorados e checkout
+  // nunca ligam.
+  const LIGAR_MESMO_PRODUTO = true;
+
+  // Produto: compara ignorando espaços, hífens, _ e caixa. Genéricos e
+  // desconhecidos não contam como produto.
+  const PRODUTOS_GENERICOS = ['INFO'];
+  const chaveProduto = p => String(p ?? '').toUpperCase().replace(/[\s\-_]+/g, '');
+  function produtoValido(p) {
+    if (Storage.isProdutoDesconhecido(p)) return false;
+    const k = chaveProduto(p);
+    return !!k && !PRODUTOS_GENERICOS.some(g => chaveProduto(g) === k);
+  }
 
   const DIAS_NOVO = 7;
   const RE_ID_VALIDO = /^\d{14,17}$/;
@@ -25,6 +58,12 @@ const Ofertas = (() => {
   function ignorado(dom) {
     return DOMINIOS_IGNORADOS.some(d => chave(d) === dom);
   }
+
+  // Domínio normalizado que não é domínio: vazio, sem ponto, com espaço
+  // (ex.: "a.com / b.com" numa linha só vira "a.com ").
+  const dominioInvalido = dom => !dom || /\s/.test(dom) || !dom.includes('.');
+
+  const dominioGenerico = dom => DOMINIOS_GENERICOS.some(d => { d = chave(d); return dom === d || dom.endsWith('.' + d); });
 
   // ── Domínios de um funil ──────────────────────────────────────────────
 
@@ -93,6 +132,48 @@ const Ofertas = (() => {
     return melhor;
   }
 
+  // Domínios compartilhados (não ligam ofertas), sobre todos os funis.
+  // dados: [{ f, an, fin }] → Map(dom → { motivos: [..], produtos: [nome], nichos: [..], funis })
+  function classificarDominios(dados) {
+    const st = new Map();
+    const conta = (dom, f) => {
+      if (!st.has(dom)) st.set(dom, { produtos: new Map(), nichos: new Set(), funis: 0 });
+      const s = st.get(dom);
+      s.funis++;
+      if (f.nicho) s.nichos.add(f.nicho);
+      if (produtoValido(f.produto)) {
+        const k = chaveProduto(f.produto);
+        if (!s.produtos.has(k)) s.produtos.set(k, new Map());
+        const g = String(f.produto).trim().replace(/\s+/g, ' ').toUpperCase();
+        s.produtos.get(k).set(g, (s.produtos.get(k).get(g) || 0) + 1);
+      }
+    };
+    dados.forEach(({ f, an, fin }) => {
+      const doms = new Set([an, ...fin].filter(Boolean));
+      doms.forEach(d => conta(d, f));
+    });
+
+    const out = new Map();
+    st.forEach((s, dom) => {
+      const motivos = [];
+      if (s.produtos.size >= LIMITE_PRODUTOS) motivos.push(`${s.produtos.size} produtos`);
+      if (s.nichos.size >= LIMITE_NICHOS) motivos.push(`${s.nichos.size} nichos`);
+      if (dominioInvalido(dom)) motivos.push('valor inválido');
+      if (dominioGenerico(dom)) motivos.push('rede ou site genérico');
+      if (ignorado(dom)) motivos.push('na lista de ignorados');
+      if (Checkout.ehCheckout(dom)) motivos.push('checkout');
+      if (!motivos.length) return;
+      const soLimite = !dominioInvalido(dom) && !dominioGenerico(dom) && !ignorado(dom) && !Checkout.ehCheckout(dom);
+      // nome de cada produto: grafia mais frequente; mais usado primeiro
+      const produtos = [...s.produtos.values()]
+        .map(m => { let nome = '', tot = 0, n = 0; m.forEach((q, g) => { tot += q; if (q > n) { nome = g; n = q; } }); return { nome, tot }; })
+        .sort((a, b) => b.tot - a.tot || a.nome.localeCompare(b.nome))
+        .map(x => x.nome);
+      out.set(dom, { motivos, produtos, nichos: [...s.nichos].sort(), funis: s.funis, soLimite });
+    });
+    return out;
+  }
+
   // Agrupa TODOS os funis. Funis sem nenhum domínio ficam de fora.
   // → { ofertas: [...], porFunil: Map(funilId → oferta),
   //     porDominioAnuncio: Map(dom → oferta),
@@ -104,6 +185,22 @@ const Ofertas = (() => {
     const unir = (a, b) => { const ra = raiz(a), rb = raiz(b); if (ra !== rb) pai[rb] = ra; };
 
     const dados = lista.map(f => ({ f, an: dominioAnuncio(f), fin: dominiosFinais(f), conta: infoConta(f) }));
+    const compartilhados = classificarDominios(dados);
+    // Chave que liga o funil por este domínio ('' = não liga)
+    const chaveLiga = (dom, f) => {
+      const c = compartilhados.get(dom);
+      if (!c) return dom;
+      if (!LIGAR_MESMO_PRODUTO || !c.soLimite || !produtoValido(f.produto)) return '';
+      return `${dom}|${chaveProduto(f.produto)}|${f.nicho || ''}`;
+    };
+    const ligacoesPorRaiz = [];   // { dominio, mesmoProduto?, a: idx, b: idx }
+    const ligar = (dono, k, dom, i) => {
+      if (!k) return;
+      if (dono.has(k)) {
+        unir(dono.get(k), i);
+        ligacoesPorRaiz.push({ dominio: dom, mesmoProduto: k !== dom, a: dono.get(k), b: i });
+      } else dono.set(k, i);
+    };
 
     const donoAn = new Map(), donoFin = new Map();
     const primeiroPorDominio = new Map(), primeiroPorConta = new Map();
@@ -117,14 +214,11 @@ const Ofertas = (() => {
       marcarPrimeiro(primeiroPorConta, d.conta.chave, data);
       if (d.an) {
         marcarPrimeiro(primeiroPorDominio, d.an, data);
-        if (!ignorado(d.an)) {
-          if (donoAn.has(d.an)) unir(donoAn.get(d.an), i); else donoAn.set(d.an, i);
-        }
+        ligar(donoAn, chaveLiga(d.an, d.f), d.an, i);
       }
       d.fin.forEach(dom => {
         marcarPrimeiro(primeiroPorDominio, dom, data);
-        if (ignorado(dom)) return;
-        if (donoFin.has(dom)) unir(donoFin.get(dom), i); else donoFin.set(dom, i);
+        ligar(donoFin, chaveLiga(dom, d.f), dom, i);
       });
     });
 
@@ -136,10 +230,18 @@ const Ofertas = (() => {
       grupos.get(r).push(d);
     });
 
-    const ofertas = [];
-    const porFunil = new Map(), porDominioAnuncio = new Map();
+    // ligações (funil A ↔ funil B via domínio), por grupo
+    const ligacoesGrupo = new Map();
+    ligacoesPorRaiz.forEach(l => {
+      const r = raiz(l.a);
+      if (!ligacoesGrupo.has(r)) ligacoesGrupo.set(r, []);
+      ligacoesGrupo.get(r).push({ dominio: l.dominio, mesmoProduto: l.mesmoProduto, a: dados[l.a].f, b: dados[l.b].f });
+    });
 
-    grupos.forEach(itens => {
+    const ofertas = [];
+    const porFunil = new Map(), porDominioAnuncio = new Map(), ofertasPorDominioAnuncio = new Map();
+
+    grupos.forEach((itens, r) => {
       const contas = new Map();
       const domsAnuncio = new Map();
       const domsFinais = new Map();
@@ -195,13 +297,19 @@ const Ofertas = (() => {
         produtos: [...new Set(produtos)],
         primeiro: datas[0] || '',
         ultimo: datas[datas.length - 1] || '',
+        ligacoes: ligacoesGrupo.get(r) || [],
       };
       ofertas.push(oferta);
       funis.forEach(f => porFunil.set(f.id, oferta));
-      domsAnuncio.forEach((_, dom) => { if (!porDominioAnuncio.has(dom)) porDominioAnuncio.set(dom, oferta); });
+      domsAnuncio.forEach((_, dom) => {
+        if (!porDominioAnuncio.has(dom)) porDominioAnuncio.set(dom, oferta);
+        if (!ofertasPorDominioAnuncio.has(dom)) ofertasPorDominioAnuncio.set(dom, []);
+        ofertasPorDominioAnuncio.get(dom).push(oferta);
+      });
     });
 
-    return { ofertas, porFunil, porDominioAnuncio, primeiroPorDominio, primeiroPorConta };
+    return { ofertas, porFunil, porDominioAnuncio, ofertasPorDominioAnuncio, compartilhados,
+             primeiroPorDominio, primeiroPorConta };
   }
 
   // ── Biblioteca de anúncios (leitura normalizada) ──────────────────────
@@ -367,17 +475,6 @@ const Ofertas = (() => {
   // Ofertas.diagnosticar()                → objeto com o relatório
   // Ofertas.diagnosticar({ baixar: true }) → também baixa diagnostico-ofertas.json
 
-  // Produto (só no diagnóstico): mesma comparação da aba Análise
-  const PRODUTOS_GENERICOS = ['INFO'];
-  const chaveProduto = p => String(p ?? '').toUpperCase().replace(/[\s\-_]+/g, '');
-  function produtoValido(p) {
-    if (Storage.isProdutoDesconhecido(p)) return false;
-    const k = chaveProduto(p);
-    return !!k && !PRODUTOS_GENERICOS.some(g => chaveProduto(g) === k);
-  }
-
-  const DOMINIOS_REDES = ['facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'l.instagram.com',
-                          'linktr.ee', 'bit.ly', 'tinyurl.com', 'wa.me'];
   const VALORES_INVALIDOS = ['-', 's', 'n/a', 'na', 'n'];
 
   // Motivo de um valor de domínio ser inválido (ou null se parece domínio)
@@ -391,7 +488,7 @@ const Ofertas = (() => {
     return null;
   }
 
-  const _ehRede = dom => DOMINIOS_REDES.some(d => dom === d || dom.endsWith('.' + d));
+  const _ehRede = dominioGenerico;
 
   function _resumoFunil(f) {
     return { id: f.id, data: f.data || '', conta: f.conta || '', nicho: f.nicho || '', produto: f.produto || '' };
@@ -503,8 +600,9 @@ const Ofertas = (() => {
       const itens = maior.funis.map(f => {
         const doms = [];
         const an = dominioAnuncio(f);
-        if (an && !ignorado(an)) doms.push(an);
-        dominiosFinais(f).forEach(d => { if (!ignorado(d) && !doms.includes(d)) doms.push(d); });
+        const liga = d => !grupo.compartilhados.has(d);
+        if (an && liga(an)) doms.push(an);
+        dominiosFinais(f).forEach(d => { if (liga(d) && !doms.includes(d)) doms.push(d); });
         return { f, doms };
       });
       const todosDoms = [...new Set(itens.flatMap(i => i.doms))];
@@ -539,6 +637,7 @@ const Ofertas = (() => {
         funis: funnels.length,
         ofertas: grupo.ofertas.length,
         dominios: dominios.length,
+        compartilhados: grupo.compartilhados.size,
         dominiosCom3MaisProdutos: dominios.filter(d => d.nProdutos >= 3).length,
         dominiosCom2MaisNichos: dominios.filter(d => d.nNichos >= 2).length,
         maioresOfertas: ordenadas.slice(0, 10).map(o => ({
@@ -574,7 +673,8 @@ const Ofertas = (() => {
 
   return {
     diagnosticar,
-    DOMINIOS_IGNORADOS, RE_ID_VALIDO,
+    DOMINIOS_IGNORADOS, DOMINIOS_GENERICOS, LIMITE_PRODUTOS, LIMITE_NICHOS, LIGAR_MESMO_PRODUTO, PRODUTOS_GENERICOS,
+    RE_ID_VALIDO, chaveProduto, produtoValido, dominioInvalido, dominioGenerico,
     dominiosFinais, dominioAnuncio, checkoutsDoFunil, plataformaCheckout,
     infoConta, urlBibliotecaPagina,
     agrupar, indiceBiblioteca, adsAtivos, alertas,
