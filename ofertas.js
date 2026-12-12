@@ -363,7 +363,217 @@ const Ofertas = (() => {
     return out;
   }
 
+  // ── Diagnóstico do agrupamento (só leitura; rodar no console) ─────────
+  // Ofertas.diagnosticar()                → objeto com o relatório
+  // Ofertas.diagnosticar({ baixar: true }) → também baixa diagnostico-ofertas.json
+
+  // Produto (só no diagnóstico): mesma comparação da aba Análise
+  const PRODUTOS_GENERICOS = ['INFO'];
+  const chaveProduto = p => String(p ?? '').toUpperCase().replace(/[\s\-_]+/g, '');
+  function produtoValido(p) {
+    if (Storage.isProdutoDesconhecido(p)) return false;
+    const k = chaveProduto(p);
+    return !!k && !PRODUTOS_GENERICOS.some(g => chaveProduto(g) === k);
+  }
+
+  const DOMINIOS_REDES = ['facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'l.instagram.com',
+                          'linktr.ee', 'bit.ly', 'tinyurl.com', 'wa.me'];
+  const VALORES_INVALIDOS = ['-', 's', 'n/a', 'na', 'n'];
+
+  // Motivo de um valor de domínio ser inválido (ou null se parece domínio)
+  function _motivoInvalido(bruto) {
+    const t = String(bruto ?? '').trim();
+    const k = chave(t);
+    if (VALORES_INVALIDOS.includes(t.toLowerCase())) return `valor "${t}"`;
+    if (!k) return 'vazio após normalizar';
+    if (/\s/.test(k)) return 'com espaço';
+    if (!k.includes('.')) return 'sem ponto';
+    return null;
+  }
+
+  const _ehRede = dom => DOMINIOS_REDES.some(d => dom === d || dom.endsWith('.' + d));
+
+  function _resumoFunil(f) {
+    return { id: f.id, data: f.data || '', conta: f.conta || '', nicho: f.nicho || '', produto: f.produto || '' };
+  }
+
+  // Componentes conexos de `itens` ([{ f, doms: [chave] }]) ligando por domínio,
+  // sem usar os domínios de `excluir`. → [[item]]
+  function _componentes(itens, excluir = new Set()) {
+    const pai = itens.map((_, i) => i);
+    const raiz = i => { while (pai[i] !== i) { pai[i] = pai[pai[i]]; i = pai[i]; } return i; };
+    const dono = new Map();
+    itens.forEach((it, i) => it.doms.forEach(d => {
+      if (excluir.has(d)) return;
+      if (dono.has(d)) { const a = raiz(dono.get(d)), b = raiz(i); if (a !== b) pai[b] = a; }
+      else dono.set(d, i);
+    }));
+    const g = new Map();
+    itens.forEach((it, i) => { const r = raiz(i); if (!g.has(r)) g.set(r, []); g.get(r).push(it); });
+    return [...g.values()];
+  }
+
+  function _resumoPedaco(itens) {
+    const prods = new Map(), nichos = new Set(), doms = new Set();
+    itens.forEach(({ f, doms: ds }) => {
+      if (produtoValido(f.produto)) {
+        const k = chaveProduto(f.produto);
+        prods.set(k, (prods.get(k) || 0) + 1);
+      }
+      if (f.nicho) nichos.add(f.nicho);
+      ds.forEach(d => doms.add(d));
+    });
+    return {
+      funis: itens.length,
+      produtos: [...prods.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} (${n})`),
+      nichos: [...nichos].sort(),
+      dominios: doms.size,
+    };
+  }
+
+  function diagnosticar(opts = {}) {
+    const funnels = (opts.funis || (typeof window !== 'undefined' && window._funnelsGlobal) || []).filter(Boolean);
+
+    // 1) Domínios por nº de produtos distintos
+    const porDom = new Map();   // `${tipo}|${dom}` → dados
+    const reg = (tipo, dom, f) => {
+      const k = `${tipo}|${dom}`;
+      if (!porDom.has(k)) porDom.set(k, { dominio: dom, tipo, produtos: new Map(), nichos: new Set(), funis: 0 });
+      const d = porDom.get(k);
+      d.funis++;
+      if (f.nicho) d.nichos.add(f.nicho);
+      if (produtoValido(f.produto)) {
+        const kp = chaveProduto(f.produto);
+        d.produtos.set(kp, (d.produtos.get(kp) || 0) + 1);
+      }
+    };
+
+    // 2) Inválidos e redes; 3) checkout no domínio final
+    const invalidos = new Map();   // `${campo}|${bruto}` → { valor, campo, motivo, funis }
+    const redes = new Map();       // dom → { dominio, campos:Set, funis }
+    const checkoutNoFinal = [];
+
+    const marcarInvalido = (campo, bruto, motivo) => {
+      const k = `${campo}|${String(bruto).trim()}`;
+      if (!invalidos.has(k)) invalidos.set(k, { valor: String(bruto).trim(), campo, motivo, funis: 0 });
+      invalidos.get(k).funis++;
+    };
+    const marcarRede = (campo, dom) => {
+      if (!redes.has(dom)) redes.set(dom, { dominio: dom, campos: new Set(), funis: 0 });
+      const r = redes.get(dom); r.campos.add(campo); r.funis++;
+    };
+
+    funnels.forEach(f => {
+      // anúncio
+      if (f.domAnuncio != null && String(f.domAnuncio).trim()) {
+        const m = _motivoInvalido(f.domAnuncio);
+        if (m) marcarInvalido('domAnuncio', f.domAnuncio, m);
+        const an = dominioAnuncio(f);
+        if (an) { reg('anúncio', an, f); if (_ehRede(an)) marcarRede('domAnuncio', an); }
+      }
+      // finais (mesma fonte do agrupamento: domFinal, senão domFinalFull)
+      const campoFin = linhas(f.domFinal).length ? 'domFinal' : 'domFinalFull';
+      const fonte = linhas(f[campoFin]);
+      fonte.forEach(l => {
+        if (Checkout.ehCheckout(l)) {
+          checkoutNoFinal.push({ ..._resumoFunil(f), campo: campoFin, valor: l });
+          return;
+        }
+        const m = _motivoInvalido(l);
+        if (m) marcarInvalido(campoFin, l, m);
+      });
+      dominiosFinais(f).forEach(d => { reg('final', d, f); if (_ehRede(d)) marcarRede(campoFin, d); });
+    });
+
+    const dominios = [...porDom.values()].map(d => ({
+      dominio: d.dominio, tipo: d.tipo, nProdutos: d.produtos.size, nNichos: d.nichos.size, nFunis: d.funis,
+      produtos: [...d.produtos.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} (${n})`),
+      nichos: [...d.nichos].sort(),
+    })).sort((a, b) => b.nProdutos - a.nProdutos || b.nNichos - a.nNichos || b.nFunis - a.nFunis);
+
+    // 4) Maior oferta (ou a que contém o produto opts.oferta) e domínios ponte
+    const grupo = agrupar(funnels);
+    const ordenadas = [...grupo.ofertas].sort((a, b) => b.funis.length - a.funis.length);
+    const alvo = opts.oferta ? chaveProduto(opts.oferta) : null;
+    const maior = alvo
+      ? ordenadas.find(o => o.funis.some(f => chaveProduto(f.produto) === alvo))
+      : ordenadas[0];
+    let maiorOferta = null;
+    if (maior) {
+      const itens = maior.funis.map(f => {
+        const doms = [];
+        const an = dominioAnuncio(f);
+        if (an && !ignorado(an)) doms.push(an);
+        dominiosFinais(f).forEach(d => { if (!ignorado(d) && !doms.includes(d)) doms.push(d); });
+        return { f, doms };
+      });
+      const todosDoms = [...new Set(itens.flatMap(i => i.doms))];
+      const pontes = [];
+      todosDoms.forEach(dom => {
+        const partes = _componentes(itens, new Set([dom]));
+        if (partes.length < 2) return;
+        const pedacos = partes.map(_resumoPedaco).sort((a, b) => b.funis - a.funis);
+        pontes.push({
+          dominio: dom,
+          nPedacos: pedacos.length,
+          maiorPedaco: pedacos[0].funis,
+          funisComODominio: itens.filter(i => i.doms.includes(dom)).length,
+          pedacos,
+        });
+      });
+      // ponte que mais separa primeiro: menor "maior pedaço", depois mais pedaços
+      pontes.sort((a, b) => a.maiorPedaco - b.maiorPedaco || b.nPedacos - a.nPedacos);
+      maiorOferta = {
+        titulo: maior.titulo,
+        resumo: _resumoPedaco(itens),
+        contas: maior.contas.size,
+        dominiosAnuncio: maior.domsAnuncio.size,
+        dominiosFinais: maior.domsFinais.size,
+        pontes,
+      };
+    }
+
+    const resultado = {
+      geradoEm: new Date().toISOString(),
+      totais: {
+        funis: funnels.length,
+        ofertas: grupo.ofertas.length,
+        dominios: dominios.length,
+        dominiosCom3MaisProdutos: dominios.filter(d => d.nProdutos >= 3).length,
+        dominiosCom2MaisNichos: dominios.filter(d => d.nNichos >= 2).length,
+        maioresOfertas: ordenadas.slice(0, 10).map(o => ({
+          titulo: o.titulo, funis: o.funis.length, nichos: o.nichos, contas: o.contas.size,
+          dominiosAnuncio: o.domsAnuncio.size, dominiosFinais: o.domsFinais.size,
+        })),
+      },
+      dominios,
+      invalidos: [...invalidos.values()].sort((a, b) => b.funis - a.funis),
+      redes: [...redes.values()].map(r => ({ ...r, campos: [...r.campos] })).sort((a, b) => b.funis - a.funis),
+      checkoutNoFinal,
+      maiorOferta,
+    };
+
+    if (opts.console !== false && typeof console !== 'undefined') {
+      console.log('[diagnóstico] totais', resultado.totais);
+      console.table(dominios.slice(0, 40).map(d => ({ ...d, produtos: d.produtos.join(', '), nichos: d.nichos.join(',') })));
+      if (resultado.invalidos.length) console.table(resultado.invalidos);
+      if (resultado.redes.length) console.table(resultado.redes);
+      if (checkoutNoFinal.length) console.table(checkoutNoFinal);
+      if (maiorOferta) console.table(maiorOferta.pontes.map(p => ({ dominio: p.dominio, nPedacos: p.nPedacos, maiorPedaco: p.maiorPedaco, pedacos: p.pedacos.map(x => `${x.funis}f [${x.nichos}] ${x.produtos.slice(0, 4).join(', ')}`).join(' | ') })));
+    }
+    if (opts.baixar && typeof document !== 'undefined') {
+      const blob = new Blob([JSON.stringify(resultado, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'diagnostico-ofertas.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    return resultado;
+  }
+
   return {
+    diagnosticar,
     DOMINIOS_IGNORADOS, RE_ID_VALIDO,
     dominiosFinais, dominioAnuncio, checkoutsDoFunil, plataformaCheckout,
     infoConta, urlBibliotecaPagina,
