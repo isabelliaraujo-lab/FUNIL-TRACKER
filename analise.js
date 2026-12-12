@@ -17,6 +17,7 @@ const Analise = (() => {
   let _grupoOfertas    = null;
   const _ofertasAbertas = new Set();
   const _ofertasFunisAbertos = new Set();
+  const _ofertasLigacoesAbertas = new Set();
   let _ofertaOrdem = 'ads';          // ads | crescimento | contas | recente | ad-antigo | antigo
   let _ofertaSeg   = 'todas';        // todas | sobe | cai | alertas
   let _pgOfertas  = 1;
@@ -103,14 +104,24 @@ const Analise = (() => {
   // Compara ignorando espaços, hífens e caixa; mostra a grafia mais
   // frequente. Genéricos contam como produto desconhecido (só na tela).
 
-  const PRODUTOS_GENERICOS = ['INFO'];
+  // Mesma comparação do agrupamento (Ofertas.chaveProduto / produtoValido)
+  const chaveProduto  = p => Ofertas.chaveProduto(p);
+  const produtoValido = p => Ofertas.produtoValido(p);
 
-  const chaveProduto = p => String(p ?? '').toUpperCase().replace(/[\s\-_]+/g, '');
+  // ── Domínio compartilhado (não agrupa ofertas) ────────────────────────
 
-  function produtoValido(p) {
-    if (Storage.isProdutoDesconhecido(p)) return false;
-    const k = chaveProduto(p);
-    return !!k && !PRODUTOS_GENERICOS.some(g => chaveProduto(g) === k);
+  const infoCompartilhado = dom => _grupoOfertas?.compartilhados?.get(Dominio.chave(dom)) || null;
+
+  function textoCompartilhado(c) {
+    const n = c.produtos.length;
+    const prods = n ? `usado por ${n} ${n === 1 ? 'produto' : 'produtos'}: ${c.produtos.join(', ')}` : 'sem produto identificado';
+    return `${prods}; não agrupa ofertas (${c.motivos.join(', ')})${c.soLimite && Ofertas.LIGAR_MESMO_PRODUTO ? '. Só liga funis do mesmo produto e nicho' : ''}`;
+  }
+
+  function seloCompartilhado(dom) {
+    const c = infoCompartilhado(dom);
+    if (!c) return '';
+    return `<span class="an-selo-comp" title="${esc(textoCompartilhado(c))}">compartilhado</span>`;
   }
 
   let _grafias = new Map();   // chave → grafia mais frequente
@@ -145,18 +156,72 @@ const Analise = (() => {
     return [...cont.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => _grafias.get(k) || k);
   }
 
-  function produtosTagsHTML(nomes, max = 2) {
-    if (!nomes.length) return '';
-    const vis = nomes.slice(0, max).map(p => `<span class="an-chip">${esc(p)}</span>`).join('');
-    const resto = nomes.length - max;
-    return vis + (resto > 0 ? `<span class="an-chip an-chip--mais" title="${esc(nomes.join(', '))}">+${resto}</span>` : '');
+  // Produtos distintos de uma lista de funis, com o que cada um junta:
+  // → [{ chave, nome, nichos: [..], contas: Set(chave conta), doms: Set(dom anúncio), funis: n }]
+  // ordenados por nº de funis (desempate: nome)
+  function produtosDetalhe(funis) {
+    const mapa = new Map();
+    funis.forEach(f => {
+      if (!produtoValido(f.produto)) return;
+      const k = chaveProduto(f.produto);
+      if (!mapa.has(k)) mapa.set(k, { chave: k, nome: _grafias.get(k) || nomeProduto(f.produto), nichosCont: new Map(), contas: new Set(), doms: new Set(), funis: 0 });
+      const p = mapa.get(k);
+      p.funis++;
+      if (f.nicho) p.nichosCont.set(f.nicho, (p.nichosCont.get(f.nicho) || 0) + 1);
+      p.contas.add(Ofertas.infoConta(f).chave);
+      const an = Ofertas.dominioAnuncio(f);
+      if (an) p.doms.add(an);
+    });
+    return [...mapa.values()].map(p => {
+      const nichos = [...p.nichosCont.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([n]) => n);
+      const { nichosCont, ...resto } = p;
+      return { ...resto, nichos };
+    }).sort((a, b) => b.funis - a.funis || a.nome.localeCompare(b.nome));
   }
 
-  // Nome da oferta: produto mais frequente (normalizado), senão o título
-  // do agrupamento (domínio), trocando produto genérico por domínio.
+  // Produtos de uma oferta (cache por oferta; zera a cada refresh)
+  let _produtosOferta = new WeakMap();
+  function produtosOferta(o) {
+    if (!_produtosOferta.has(o)) _produtosOferta.set(o, produtosDetalhe(o.funis));
+    return _produtosOferta.get(o);
+  }
+
+  const rotuloProduto = p => `${p.nome}${p.nichos.length ? ' [' + p.nichos.join('/') + ']' : ''}`;
+
+  // Chip de produto na cor do (primeiro) nicho: "COGNICLEAR · MM"
+  function chipProduto(p, { comNicho = true } = {}) {
+    const n = p.nichos[0];
+    const estilo = n ? ` style="--c:${corNicho(n)}"` : '';
+    const txt = comNicho && p.nichos.length ? `${p.nome} · ${p.nichos.join('/')}` : p.nome;
+    return `<span class="an-chip${n ? ' an-chip--nicho' : ''}"${estilo} title="${esc(rotuloProduto(p))}">${esc(txt)}</span>`;
+  }
+
+  function produtosTagsHTML(prods, max = 2) {
+    if (!prods.length) return '';
+    const vis = prods.slice(0, max).map(p => chipProduto(p, { comNicho: false })).join('');
+    const resto = prods.length - max;
+    return vis + (resto > 0 ? `<span class="an-chip an-chip--mais" title="${esc(prods.map(rotuloProduto).join(', '))}">+${resto}</span>` : '');
+  }
+
+  // Título da linha da oferta: "A [MM] · B [WL]" (máx. 2 + "+N")
+  function tituloOfertaHTML(x) {
+    const prods = produtosOferta(x.o);
+    if (!prods.length) {
+      return `<span class="an-nome-15" title="${esc(x.nome)}">${esc(x.nome)}</span>${x.o.nichos.map(tagNicho).join('')}`;
+    }
+    const todos = prods.map(rotuloProduto).join(' · ');
+    const vis = prods.slice(0, 2).map(p =>
+      `<span class="an-of-prod"><span class="an-nome-15">${esc(p.nome)}</span>${p.nichos.map(tagNicho).join('')}</span>`)
+      .join('<span class="an-of-prod__sep" aria-hidden="true">·</span>');
+    const resto = prods.length - 2;
+    return `<span class="an-of-prods" title="${esc(todos)}">${vis}${resto > 0 ? `<span class="an-chip an-chip--mais">+${resto}</span>` : ''}</span>`;
+  }
+
+  // Nome curto da oferta: primeiro produto + " +N"; sem produto, o
+  // título do agrupamento (domínio), trocando produto genérico por domínio.
   function nomeOferta(o) {
-    const prods = produtosDe(o.funis);
-    if (prods.length) return prods[0];
+    const prods = produtosOferta(o);
+    if (prods.length) return prods[0].nome + (prods.length > 1 ? ` +${prods.length - 1}` : '');
     if (o.titulo && produtoValido(o.titulo)) return o.titulo;
     if (o.titulo && !o.produtos.includes(o.titulo)) return o.titulo;
     const fin = [...o.domsFinais.entries()].sort((a, b) => b[1] - a[1])[0];
@@ -278,6 +343,14 @@ const Analise = (() => {
 
   const nHist = reg => (Array.isArray(reg?.historico) ? reg.historico.length : 0);
 
+  // Nº de dias distintos com checagem (até hoje) somando os registros
+  function diasComChecagem(regs) {
+    const h = hoje();
+    const datas = new Set();
+    (regs || []).forEach(r => (r?.historico || []).forEach(x => { if (x?.data && x.data <= h) datas.add(x.data); }));
+    return datas.size;
+  }
+
   // → { delta, tipo: 'novo' | 'sobe' | 'cai' | 'igual' | null }
   function variacaoDe(regs, serie) {
     const comDado = regs.filter(Boolean);
@@ -357,7 +430,7 @@ const Analise = (() => {
         antigo,
         dias: antigo ? Biblioteca.diasDesde(antigo, h) : null,
         midia: Ofertas.midia(o, idx, contas),
-        alertas: Ofertas.alertas(o, idx, _grupoOfertas, h, contas),
+        alertas: agruparAlertas(Ofertas.alertas(o, idx, _grupoOfertas, h, contas), o, h),
         nome: nomeOferta(o),
       });
     });
@@ -368,23 +441,49 @@ const Analise = (() => {
 
   const ALERTA_NIVEL = {
     zerou: 'critico', dadoVelho: 'atencao', catalogo: 'atencao',
-    domNovo: 'info', contaNova: 'info', idSuspeito: 'atencao', semId: 'atencao',
+    domNovo: 'info', contaNova: 'info', ofertaNova: 'info', idSuspeito: 'atencao', semId: 'atencao',
   };
   const ALERTAS_SO_DETALHE = new Set(['idSuspeito', 'semId']);
 
   const textoAlerta = a => String(a.texto || '').replace(/[\p{Extended_Pictographic}️]/gu, '').replace(/\s+/g, ' ').trim();
+  const textoAlertaCompleto = a => textoAlerta(a) + (a.nomes?.length ? ': ' + a.nomes.join(', ') : '');
 
-  function chipAlerta(a) {
-    const t = esc(textoAlerta(a));
-    return `<span class="an-alerta an-alerta--${ALERTA_NIVEL[a.tipo] || 'info'}" title="${t}">${t}</span>`;
+  const DIAS_OFERTA_NOVA = 7;
+
+  // "domínio novo"/"conta nova" viram um chip só cada ("3 domínios novos");
+  // oferta com menos de 7 dias: tudo nela é novo → chip único "oferta nova".
+  function agruparAlertas(alertas, o, h) {
+    const idade = o.primeiro ? Biblioteca.diasDesde(o.primeiro, h) : null;
+    const ofertaNova = idade != null && idade < DIAS_OFERTA_NOVA;
+    const doms = [], contas = [], out = [];
+    alertas.forEach(a => {
+      const t = textoAlerta(a);
+      if (a.tipo === 'domNovo') doms.push(t.replace(/^domínio novo:\s*/i, ''));
+      else if (a.tipo === 'contaNova') contas.push(t.replace(/^conta nova:\s*/i, ''));
+      else out.push(a);
+    });
+    if (ofertaNova) {
+      out.unshift({ tipo: 'ofertaNova', texto: 'oferta nova', nomes: [], detalhe: `primeiro funil em ${fmtDataCompleta(o.primeiro)}` });
+      return out;
+    }
+    if (doms.length) out.push({ tipo: 'domNovo', texto: doms.length === 1 ? '1 domínio novo' : `${doms.length} domínios novos`, nomes: doms });
+    if (contas.length) out.push({ tipo: 'contaNova', texto: contas.length === 1 ? '1 conta nova' : `${contas.length} contas novas`, nomes: contas });
+    return out;
+  }
+
+  // comNomes: no detalhe, mostra os nomes junto do texto
+  function chipAlerta(a, comNomes = false) {
+    const titulo = esc(textoAlertaCompleto(a) + (a.detalhe ? ` (${a.detalhe})` : ''));
+    const t = esc(comNomes ? textoAlertaCompleto(a) : textoAlerta(a));
+    return `<span class="an-alerta an-alerta--${ALERTA_NIVEL[a.tipo] || 'info'}${comNomes ? ' an-alerta--longo' : ''}" title="${titulo}">${t}</span>`;
   }
 
   function chipsAlertas(alertas, max = 2) {
     if (!alertas.length) return '<span class="an-muted">—</span>';
-    const vis = alertas.slice(0, max).map(chipAlerta).join('');
+    const vis = alertas.slice(0, max).map(a => chipAlerta(a)).join('');
     const resto = alertas.length - max;
     return vis + (resto > 0
-      ? `<span class="an-alerta an-alerta--mais" title="${esc(alertas.slice(max).map(textoAlerta).join(' · '))}">+${resto}</span>` : '');
+      ? `<span class="an-alerta an-alerta--mais" title="${esc(alertas.slice(max).map(textoAlertaCompleto).join(' · '))}">+${resto}</span>` : '');
   }
 
   // ── Mídia ────────────────────────────────────────────────────────────
@@ -972,10 +1071,13 @@ const Analise = (() => {
 
     const filtrada = base.filter(x => {
       const { o, funisPeriodo } = x;
-      if (nicho && !funisPeriodo.some(f => f.nicho === nicho)) return false;
+      // nicho/busca valem para qualquer produto ou nicho da oferta
+      const prods = produtosOferta(o);
+      if (nicho && !o.nichos.includes(nicho) && !funisPeriodo.some(f => f.nicho === nicho)) return false;
       if (busca) {
         const hay = [
           ...o.domsAnuncio.keys(), ...o.domsFinais.keys(), ...o.produtos, o.titulo, x.nome,
+          ...prods.map(p => p.nome),
           ...[...o.contas.values()].flatMap(c => [c.nome, c.id]),
         ].join(' ').toLowerCase();
         if (!hay.includes(busca)) return false;
@@ -1104,11 +1206,11 @@ const Analise = (() => {
     return `<div class="an-of-item${aberta ? ' is-aberta' : ''}" data-oferta="${esc(o.chave)}">
       <div class="an-of-row an-of-linha" role="row" tabindex="0" data-oferta-toggle="${esc(o.chave)}" aria-expanded="${aberta}">
         <div class="an-of-td an-of-nome" role="cell">
-          <div class="an-of-nome__topo"><span class="an-nome-15" title="${esc(x.nome)}">${esc(x.nome)}</span>${o.nichos.map(tagNicho).join('')}</div>
+          <div class="an-of-nome__topo">${tituloOfertaHTML(x)}</div>
           <div class="an-mini an-ellipsis" title="${esc(sub)}">${esc(sub)}</div>
         </div>
         <div class="an-of-td" role="cell">${adsHtml}</div>
-        <div class="an-of-td an-of-spark" role="cell">${Graficos.sparkline(x.serie, { w: 100, h: 34, cor: corVar(x.variacao) })}${variacaoHTML(x.variacao)}</div>
+        <div class="an-of-td an-of-spark" role="cell">${Graficos.sparkline(x.serie, { w: 100, h: 34, cor: corVar(x.variacao), checagens: diasComChecagem(x.fonte.regs) })}${variacaoHTML(x.variacao)}</div>
         <div class="an-of-td" role="cell">
           ${x.dias == null ? '<span class="an-muted">—</span>' : `<div class="an-of-dias">${esc(diasTxt(x.dias))}</div>${Graficos.barra(Math.min(100, x.dias / 120 * 100), COR.tempo, 4)}`}
         </div>
@@ -1137,15 +1239,18 @@ const Analise = (() => {
     const { o, idx, contas: cache } = x;
     const contas = [...o.contas.values()].sort((a, b) => b.funis.length - a.funis.length);
     const doms = [...o.domsAnuncio.values()].sort((a, b) => b.funis.length - a.funis.length);
+    const prods = produtosOferta(o);
+    const chipsProdutos = lista => lista.length ? `<div class="an-chips an-det-prods">${lista.map(p => chipProduto(p)).join('')}</div>` : '';
 
     const series = [];
+    const regsGrafico = [];
     contas.forEach((c, i) => {
       const reg = c.id ? cache[c.id] : null;
-      if (reg) series.push({ nome: `Conta ${c.nome}`, cor: TONS_CIANO[i % TONS_CIANO.length], valores: serieReg(reg) });
+      if (reg) { series.push({ nome: `Conta ${c.nome}`, cor: TONS_CIANO[i % TONS_CIANO.length], valores: serieReg(reg) }); regsGrafico.push(reg); }
     });
     doms.forEach(d => {
       const e = idx.get(d.dom);
-      if (e) series.push({ nome: d.dom, cor: (e.adsAtivos > 0 ? COR.sobe : COR.cai), valores: serieReg(e) });
+      if (e) { series.push({ nome: d.dom, cor: (e.adsAtivos > 0 ? COR.sobe : COR.cai), valores: serieReg(e) }); regsGrafico.push(e); }
     });
 
     const contasHtml = contas.map(c => {
@@ -1159,6 +1264,7 @@ const Analise = (() => {
           <span class="an-det-item__dir"><strong class="an-num">${reg ? fmtNum(reg.adsAtivos) : '—'}</strong>${variacaoHTML(v)}
           ${c.status === 'ok' ? iconLink('busca', 'Ver anúncios ativos da página na Biblioteca', Ofertas.urlBibliotecaPagina(c.id)) : ''}</span></div>
         <div class="an-det-item__sub">${c.id ? `<code class="an-mono">${esc(c.id)}</code>` : ''}${selo}<span class="an-muted">${c.funis.length} funil(s)</span></div>
+        ${chipsProdutos(prods.filter(p => p.contas.has(c.chave)))}
       </li>`;
     }).join('');
 
@@ -1167,36 +1273,61 @@ const Analise = (() => {
       const z = zerado(e);
       const v = e ? variacaoDe([e], serieReg(e)) : null;
       return `<li class="an-det-item${z ? ' is-zerado' : ''}">
-        <div class="an-det-item__nome"><span class="an-ellipsis an-det-dom" title="${esc(d.dom)}">${esc(d.dom)}</span>
+        <div class="an-det-item__nome"><span class="an-det-dom-wrap"><span class="an-ellipsis an-det-dom" title="${esc(d.dom)}">${esc(d.dom)}</span>${seloCompartilhado(d.dom)}</span>
           <span class="an-det-item__dir"><strong class="an-num">${e ? fmtNum(e.adsAtivos) : '—'}</strong>${variacaoHTML(v)}
           ${iconLink('busca', 'Buscar na Biblioteca de Anúncios', libDominioUrl(d.dom))}
           ${iconBtn('historico', 'Ver histórico de ads ativos', `data-hist-dom="${esc(e ? e.chave : d.bruto)}"`)}</span></div>
         <div class="an-det-item__sub"><span class="an-muted">${d.funis.length} funil(s)${z ? ' · zerou' : ''}</span></div>
+        ${chipsProdutos(prods.filter(p => p.doms.has(d.dom)))}
       </li>`;
     }).join('') : '<li class="an-muted">Nenhum domínio de anúncio.</li>';
 
     const finais = [...o.domsFinais.entries()].sort((a, b) => b[1] - a[1]);
-    const chipsDestino = finais.map(([d, n]) => `<span class="an-chip" title="${n} funil(s)">${esc(d)}</span>`).join('') +
+    const chipsDestino = finais.map(([d, n]) => {
+      const c = infoCompartilhado(d);
+      return c
+        ? `<span class="an-chip an-chip--comp" title="${esc(`${n} funil(s) · compartilhado: ${textoCompartilhado(c)}`)}">${esc(d)}</span>`
+        : `<span class="an-chip" title="${n} funil(s)">${esc(d)}</span>`;
+    }).join('') +
       o.checkouts.map(u => `<a class="an-chip an-chip--checkout" href="${esc(/^https?:\/\//i.test(u) ? u : 'https://' + u)}" target="_blank" rel="noopener" title="${esc(u)}">${esc(Dominio.chave(u) || u)}</a>`).join('');
     const funisAbertos = _ofertasFunisAbertos.has(o.chave);
+    const ligAbertas = _ofertasLigacoesAbertas.has(o.chave);
+
+    const plural = (n, um, varios) => `${fmtNum(n)} ${n === 1 ? um : varios}`;
+    const produtosCard = prods.length >= 2 ? `<div class="an-det-card">
+            <div class="an-rotulo an-rotulo--bloco">Produtos</div>
+            <ul class="an-det-lista">${prods.map(p => `<li class="an-det-item">
+              <div class="an-det-item__nome"><span class="an-det-prod">${p.nichos.map(tagNicho).join('')}<span class="an-ellipsis" title="${esc(p.nome)}">${esc(p.nome)}</span></span></div>
+              <div class="an-det-item__sub"><span class="an-muted">${plural(p.contas.size, 'conta', 'contas')} · ${fmtNum(p.doms.size)} dom. · ${plural(p.funis, 'funil', 'funis')}</span></div>
+            </li>`).join('')}</ul>
+          </div>` : '';
+
+    const grafico = diasComChecagem(regsGrafico) < 2
+      ? Graficos.pontosUltimoDia(series, _dias, { aviso: 'O gráfico aparece a partir da 2ª checagem em dias diferentes' })
+      : Graficos.linhas(series, _dias);
 
     return `<div class="an-of-detalhe">
       <div class="an-of-detalhe__grid">
         <div class="an-det-card">
           <div class="an-rotulo an-rotulo--bloco">Ads ativos · últimos 14 dias</div>
-          ${Graficos.linhas(series, _dias)}
-          ${x.alertas.length ? `<div class="an-rotulo an-rotulo--bloco">Alertas</div><div class="an-det-alertas">${x.alertas.map(chipAlerta).join('')}</div>` : ''}
+          ${grafico}
+          ${x.alertas.length ? `<div class="an-rotulo an-rotulo--bloco">Alertas</div><div class="an-det-alertas">${x.alertas.map(a => chipAlerta(a, true)).join('')}</div>` : ''}
         </div>
         <div class="an-det-col">
+          ${produtosCard}
           <div class="an-det-card"><div class="an-rotulo an-rotulo--bloco">Contas</div><ul class="an-det-lista">${contasHtml}</ul></div>
           <div class="an-det-card"><div class="an-rotulo an-rotulo--bloco">Domínios de anúncio</div><ul class="an-det-lista">${domsHtml}</ul></div>
           <div class="an-det-card">
             <div class="an-rotulo an-rotulo--bloco">Destino e checkout</div>
             <div class="an-chips">${chipsDestino || '<span class="an-muted">—</span>'}</div>
-            <button type="button" class="an-link" data-oferta-funis="${esc(o.chave)}" aria-expanded="${funisAbertos}">${o.funis.length} ${o.funis.length === 1 ? 'funil' : 'funis'} →</button>
+            <div class="an-det-acoes">
+              <button type="button" class="an-link" data-oferta-funis="${esc(o.chave)}" aria-expanded="${funisAbertos}">${o.funis.length} ${o.funis.length === 1 ? 'funil' : 'funis'} →</button>
+              ${o.funis.length > 1 ? `<button type="button" class="an-link an-link--discreto" data-oferta-ligacoes="${esc(o.chave)}" aria-expanded="${ligAbertas}">Por que estão juntas?</button>` : ''}
+            </div>
           </div>
         </div>
       </div>
+      ${ligAbertas ? ligacoesHTML(o) : ''}
       ${funisAbertos ? `<div class="an-det-funis">${o.funis.map(funilRowHtml).join('')}</div>` : ''}
     </div>`;
   }
@@ -1204,6 +1335,17 @@ const Analise = (() => {
   function libDominioUrl(dom) {
     const d = String(dom || '').toLowerCase().replace(/^www\./i, '');
     return `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&q=${encodeURIComponent(d)}&search_type=keyword_unordered`;
+  }
+
+  // Filtra a lista de Ofertas pelo domínio e rola até ela
+  function buscarOfertasPorDominio(dom) {
+    _ofertaSeg = 'todas';
+    const busca = document.getElementById('oferta-busca'); if (busca) busca.value = dom;
+    const nicho = document.getElementById('oferta-nicho'); if (nicho) nicho.value = '';
+    _pgOfertas = 1;
+    renderOfertasLista();
+    renderIndicadores();
+    document.getElementById('analise-ofertas')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   // Leva até a oferta: limpa filtros locais que a escondem, acha a página, abre e destaca
@@ -1226,6 +1368,35 @@ const Analise = (() => {
     item.scrollIntoView({ behavior: 'smooth', block: 'start' });
     item.classList.add('is-destaque');
     setTimeout(() => item.classList.remove('is-destaque'), 1500);
+  }
+
+  // "Por que estão juntas?": ligações funil A ↔ funil B, agrupadas por domínio
+  function ligacoesHTML(o) {
+    const lig = o.ligacoes || [];
+    const rotulo = f => [f.conta ? Ofertas.infoConta(f).nome : '(sem conta)', produtoValido(f.produto) ? nomeProduto(f.produto) : null, f.nicho || null, fmtData(f.data)]
+      .filter(Boolean).join(' · ');
+    const funil = f => `<button type="button" class="an-lig__funil" onclick="abrirDetalhe('${esc(f.id)}')" title="Ver detalhes do funil">${esc(rotulo(f))}</button>`;
+    if (!lig.length) return `<div class="an-det-lig"><p class="an-muted">Sem ligações: a oferta tem um funil só, ou só domínios compartilhados.</p></div>`;
+    const porDom = new Map();
+    lig.forEach(l => { if (!porDom.has(l.dominio)) porDom.set(l.dominio, []); porDom.get(l.dominio).push(l); });
+    const blocos = [...porDom.entries()].sort((a, b) => b[1].length - a[1].length).map(([dom, ls]) => `
+      <li class="an-lig">
+        <div class="an-lig__dom">via <strong>${esc(dom)}</strong>${ls[0].mesmoProduto ? ` ${seloCompartilhado(dom)} <span class="an-muted">só funis do mesmo produto e nicho ·</span>` : ''} <span class="an-muted">${ls.length} ${ls.length === 1 ? 'ligação' : 'ligações'}</span></div>
+        <ul class="an-lig__lista">${ls.map(l => `<li>${funil(l.a)}<span class="an-lig__seta" aria-label="ligado a">↔</span>${funil(l.b)}</li>`).join('')}</ul>
+      </li>`).join('');
+    return `<div class="an-det-lig">
+      <div class="an-rotulo an-rotulo--bloco">Por que estão juntas? · ${lig.length} ${lig.length === 1 ? 'ligação' : 'ligações'} por ${porDom.size} ${porDom.size === 1 ? 'domínio' : 'domínios'}</div>
+      <p class="an-mini">Dois funis ficam na mesma oferta quando têm o mesmo domínio exclusivo (de anúncio ou final). Domínio compartilhado não junta produtos diferentes: só liga funis do mesmo produto e nicho (redes, sites genéricos e valores inválidos não ligam nada).</p>
+      <ul class="an-lig-blocos">${blocos}</ul>
+    </div>`;
+  }
+
+  // Domínio em mais de uma oferta: "N ofertas" (filtra a lista de Ofertas pelo domínio)
+  function pillOfertasDominioHTML(dom) {
+    const lista = _grupoOfertas?.ofertasPorDominioAnuncio?.get(Dominio.chave(dom)) || [];
+    if (lista.length <= 1) return pillOfertaHTML(lista[0]);
+    const nomes = lista.map(nomeOferta).join(', ');
+    return `<button type="button" class="an-pill-oferta" data-buscar-oferta="${esc(Dominio.chave(dom))}" title="Ver as ${lista.length} ofertas com este domínio: ${esc(nomes)}"><span class="an-ellipsis">${lista.length} ofertas</span>${icon('seta', 11)}</button>`;
   }
 
   function pillOfertaHTML(oferta) {
@@ -1267,7 +1438,7 @@ const Analise = (() => {
     const v = reg ? variacaoDe([reg], serie) : null;
     return `<div class="an-lin__dir">
       <span class="an-num an-num--17">${reg && reg.adsAtivos != null ? fmtNum(reg.adsAtivos) : '<span class="an-muted">—</span>'}</span>
-      <span class="an-lin__spark">${Graficos.sparkline(serie, { w: 64, h: 26, cor: corVar(v) })}</span>
+      <span class="an-lin__spark">${Graficos.sparkline(serie, { w: 64, h: 26, cor: corVar(v), checagens: diasComChecagem([reg]) })}</span>
       <span class="an-lin__var">${variacaoHTML(v)}</span>
       <span class="an-lin__midia">${seloMidia(reg?.midia)}</span>
       <span class="an-lin__botoes">${botoes}</span>
@@ -1370,9 +1541,10 @@ const Analise = (() => {
           <div class="an-lin__main">
             <div class="an-lin__topo">
               <button type="button" class="an-lin__nome" data-funis-dom="${esc(dom)}" title="${esc(dom)}">${esc(dom)}</button>
-              ${pillOfertaHTML(_grupoOfertas?.porDominioAnuncio.get(Dominio.chave(dom)))}
+              ${seloCompartilhado(dom)}
+              ${pillOfertasDominioHTML(dom)}
             </div>
-            ${(() => { const p = produtosDe(d.funis); return p.length ? `<div class="an-chips an-chips--linha">${produtosTagsHTML(p)}</div>` : ''; })()}
+            ${(() => { const p = produtosDetalhe(d.funis); return p.length ? `<div class="an-chips an-chips--linha">${produtosTagsHTML(p)}</div>` : ''; })()}
             <div class="an-lin__sub">
               <span class="an-lin__barra">${Graficos.barra(Graficos.pctRaiz(ads, maxAds), v?.tipo === 'cai' ? COR.cai : COR.destaque, 4)}</span>
               <span class="an-mini">${esc(meta)}</span>
@@ -1393,9 +1565,10 @@ const Analise = (() => {
     const mapa = new Map();
     funis.forEach(f => {
       const c = Ofertas.infoConta(f);
-      if (!mapa.has(c.chave)) mapa.set(c.chave, { ...c, funis: 0, ultimaData: '', ofertas: new Map() });
+      if (!mapa.has(c.chave)) mapa.set(c.chave, { ...c, funis: 0, lista: [], ultimaData: '', ofertas: new Map() });
       const item = mapa.get(c.chave);
       item.funis++;
+      item.lista.push(f);
       if ((f.data || '') >= item.ultimaData) { item.ultimaData = f.data || ''; item.nome = c.nome; }
       const o = _grupoOfertas?.porFunil.get(f.id);
       if (o) item.ofertas.set(o.chave, o);
@@ -1438,6 +1611,7 @@ const Analise = (() => {
           iconBtn('editar', 'Editar ads ativos, ad mais antigo e mídia', `data-editar-conta="${esc(c.id)}" data-nome="${esc(c.nome)}" aria-expanded="${editando('conta', c.id)}"`)
         : '';
       const pills = [...c.ofertas.values()].map(pillOfertaHTML).join('');
+      const prods = produtosDetalhe(c.lista);
       const ads = Number(reg?.adsAtivos) || 0;
       return `<div class="an-lin-wrap">
         <div class="an-lin">
@@ -1446,6 +1620,7 @@ const Analise = (() => {
               <span class="an-lin__nome an-lin__nome--texto" title="${esc(c.nome)}">${esc(c.nome)}</span>
               ${pills}
             </div>
+            ${prods.length ? `<div class="an-chips an-chips--linha">${produtosTagsHTML(prods)}</div>` : ''}
             <div class="an-lin__sub">
               <span class="an-lin__barra">${Graficos.barra(Graficos.pctRaiz(ads, maxAds), v?.tipo === 'cai' ? COR.cai : COR.destaque, 4)}</span>
               <span class="an-mini">${c.id ? `<code class="an-mono">${esc(c.id)}</code> · ` : ''}${esc(meta)}</span>
@@ -1745,6 +1920,7 @@ const Analise = (() => {
   function refresh() {
     prepararDias();
     calcularGrafias(_getFunnels());
+    _produtosOferta = new WeakMap();
     _grupoOfertas = Ofertas.agrupar(_getFunnels());
     renderCabecalho();
     renderIndicadores();
@@ -1879,6 +2055,13 @@ const Analise = (() => {
         }
         const hist = e.target.closest('[data-hist-dom]');
         if (hist) { abrirHistoricoDominio(hist.dataset.histDom); return; }
+        const ligBtn = e.target.closest('[data-oferta-ligacoes]');
+        if (ligBtn) {
+          const k = ligBtn.dataset.ofertaLigacoes;
+          if (_ofertasLigacoesAbertas.has(k)) _ofertasLigacoesAbertas.delete(k); else _ofertasLigacoesAbertas.add(k);
+          renderOfertasLista();
+          return;
+        }
         const funisBtn = e.target.closest('[data-oferta-funis]');
         if (funisBtn) {
           const k = funisBtn.dataset.ofertaFunis;
@@ -1909,6 +2092,8 @@ const Analise = (() => {
 
       const ir = t.closest('[data-ir-oferta]');
       if (ir) { irParaOferta(ir.dataset.irOferta); return; }
+      const buscar = t.closest('[data-buscar-oferta]');
+      if (buscar) { buscarOfertasPorDominio(buscar.dataset.buscarOferta); return; }
       const nomeDom = t.closest('[data-funis-dom]');
       if (nomeDom) { abrirFunisDodominio(nomeDom.dataset.funisDom); return; }
 
